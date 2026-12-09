@@ -1,0 +1,44 @@
+name: lotmi-daily-digest
+
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lotmi-daily
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Daily digest
+        env:
+          LOTMI_CLIENT_ID: ${{ secrets.LOTMI_CLIENT_ID }}
+          LOTMI_API_KEY: ${{ secrets.LOTMI_API_KEY }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          COSTS_JSON: ${{ secrets.COSTS_JSON }}
+        run: python daily_digest.py
+
+      - name: Save digest state
+        run: |
+          git config user.name "lotmi-digest"
+          git config user.email "lotmi-digest@users.noreply.github.com"
+          git add daily_state.json daily_summary.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "no state change"
+          else
+            git commit -m "update daily digest state"
+            git push
+          fi
