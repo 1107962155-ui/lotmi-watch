@@ -1,0 +1,51 @@
+name: lotmi-order-watch
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lotmi-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run watcher
+        env:
+          LOTMI_CLIENT_ID: ${{ secrets.LOTMI_CLIENT_ID }}
+          LOTMI_API_KEY: ${{ secrets.LOTMI_API_KEY }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          COSTS_JSON: ${{ secrets.COSTS_JSON }}
+        run: python cloud_watch.py
+
+      - name: Save state (and weekly heartbeat)
+        run: |
+          git config user.name "lotmi-watch"
+          git config user.email "lotmi-watch@users.noreply.github.com"
+          git add cloud_state.json
+          if git diff --cached --quiet; then
+            last=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+            now=$(date +%s)
+            if [ $(( (now - last) / 86400 )) -ge 6 ]; then
+              date -u > heartbeat.txt
+              git add heartbeat.txt
+            else
+              echo "no state change"
+              exit 0
+            fi
+          fi
+          git commit -m "update watch state"
+          git push
