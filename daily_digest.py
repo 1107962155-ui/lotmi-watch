@@ -134,7 +134,7 @@ def main() -> None:
     for p in postings:
         listed = sum(float(pr["price"]["amount"]) * int(pr.get("quantity") or 1)
                      for pr in p.get("products") or [] if pr.get("price"))
-        rev = sum(float((a.get("seller_price") or {}).get("amount") or 0)
+        rev = sum(float((a.get("seller_price") or {}).get("amount") or 0) * int(a.get("quantity") or 1)
                   for a in accruals.get(p["posting_number"], [])
                   if types.get(a.get("type_id")) == "SaleCommission")
         if listed > 0 and 8 <= rev / listed <= 16:
@@ -165,7 +165,7 @@ def main() -> None:
             sp = a.get("seller_price") or {}
             if name == "SaleCommission":
                 if sp.get("amount") is not None:
-                    sale_by_sku[a.get("sku")] += float(sp["amount"])
+                    sale_by_sku[a.get("sku")] += float(sp["amount"]) * int(a.get("quantity") or 1)
                     if float(sp["amount"]) < 0:
                         has_neg = True
                 comm += amt
