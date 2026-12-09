@@ -1,0 +1,28 @@
+{
+ "date": "2026-12-10",
+ "first_run": true,
+ "new_dates": [],
+ "new": {
+  "count": 0,
+  "net": 0,
+  "cost": 0,
+  "profit": 0,
+  "missing": 0
+ },
+ "total": {
+  "count": 234,
+  "net": 29845.032584088938,
+  "cost": 17688.42,
+  "profit": 4316.2054085356585,
+  "missing": 24
+ },
+ "chargeback": {
+  "count": 7,
+  "net": -250.2092518595963,
+  "cost": 328.0,
+  "profit": -510.1031636468841,
+  "missing": 3
+ },
+ "pending": 222,
+ "cost_skus": 61
+}
