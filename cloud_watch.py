@@ -172,7 +172,7 @@ def build_stats(postings: list[dict], accruals: dict, types: dict):
             if name == "SaleCommission":
                 if sp.get("amount") is not None:
                     sku = a.get("sku")
-                    sale_by_sku[sku] += float(sp["amount"])
+                    sale_by_sku[sku] += float(sp["amount"]) * int(a.get("quantity") or 1)
                     if float(sp["amount"]) < 0:
                         has_reversal = True
                 comm_by_sku[a.get("sku")] += amt
