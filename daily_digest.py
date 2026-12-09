@@ -23,7 +23,9 @@ BJ = dt.timezone(dt.timedelta(hours=8))
 STATE = BASE / "daily_state.json"
 SUMMARY = BASE / "daily_summary.json"
 
-DISPOSAL_STATES = {"Утилизирован маркетплейсом", "Утилизирован", "Передан партнёру", "На утилизации"}
+# 后台状态：这些一律默认货损（成本按全部数量扣除）
+LOSS_STATES = {"Деньги возвращены", "Утилизирован", "На утилизации", "На складе",
+               "Передан партнёру", "Утилизирован маркетплейсом", "В пути", "Уточняем статус"}
 MONEY_STATES = {"Деньги возвращены", "Вы вернули часть денег", "Компенсировали покупателю"}
 
 
@@ -69,7 +71,7 @@ def fetch_return_states() -> dict:
         last_id = batch[-1].get("return_id") or 0
     primary = {}
     for pn, states in out.items():
-        for pref in (MONEY_STATES, DISPOSAL_STATES):
+        for pref in (MONEY_STATES, LOSS_STATES):
             hit = [s for s in states if s in pref]
             if hit:
                 primary[pn] = hit[0]
@@ -175,10 +177,11 @@ def main() -> None:
         rate = rate_for(order_dt.date())
         net_rub = sale + comm + deliv + other
         net_cny = net_rub / rate if rate else None
-        full_reversal = has_neg and net_rub <= 0.5
-        partial_refund = has_neg and not full_reversal and bool(return_states.get(pn))
         state = return_states.get(pn, "")
-        disposal = state in DISPOSAL_STATES
+        loss = state in LOSS_STATES          # 严格按后台状态：默认货损
+        full_reversal = has_neg and net_rub <= 0.5
+        reversal_flag = full_reversal or (has_neg and state in MONEY_STATES)
+        partial_refund = has_neg and not reversal_flag and bool(state)
 
         # 成本：正常按全部数量；部分退款按剩余（有净销售）的商品；全额退款且销毁的算货损
         cost_sum = 0.0
@@ -188,8 +191,8 @@ def main() -> None:
             offer = pr.get("offer_id") or ""
             sku = pr.get("sku")
             qty = int(pr.get("quantity") or 1)
-            if full_reversal:
-                keep = qty if disposal else 0
+            if reversal_flag or loss:
+                keep = qty                      # 默认货损，全部数量计成本
             elif partial_refund:
                 keep = qty if sale_by_sku.get(sku, 0) > 0.5 else 0
             else:
@@ -203,7 +206,7 @@ def main() -> None:
                     cost_sum += c * keep
         profit = (net_cny - cost_sum) if (net_cny is not None and not missing) else None
         rows.append({"posting": pn, "sign_date": sign_date, "net_cny": net_cny, "cost": cost_sum,
-                     "profit": profit, "reversal": full_reversal,
+                     "profit": profit, "reversal": reversal_flag, "full_reversal": full_reversal,
                      "partial": partial_refund, "missing": missing, "kept_qty": kept_qty})
 
     normal = [r for r in rows if not r["reversal"]]
@@ -236,7 +239,7 @@ def main() -> None:
     new_agg = agg(new_rows)
     total = agg(normal)
     cb_agg = agg(cb)
-    partial_count = sum(1 for r in normal if r["partial"])
+    partial_count = sum(1 for r in cb if not r.get("full_reversal"))
 
     # 未签收预估净利
     active = fetch_all_active(now - dt.timedelta(days=30))
@@ -299,9 +302,11 @@ def main() -> None:
         f"**累计已签收：{total['count']} 笔**",
         f"累计净利润：**{total['profit']:,.2f} 元**" + (f"（缺成本 {total['missing']} 笔未计入）" if total['missing'] else ""),
         f"有成本覆盖：{total['count'] - total['missing']}/{total['count']} 笔",
-        f"其中部分退款：{partial_count} 笔（已按剩余商品计成本）",
+
         "",
-        f"冲销/退款：{cb_agg['count']} 笔，实际净利 **{cb_agg['profit']:,.2f} 元**（净结算 {cb_agg['net']:,.2f} 元，剩余成本 {cb_agg['cost']:,.2f} 元）",
+        f"冲销/退款：{cb_agg['count']} 笔（含部分退款 {partial_count} 笔），实际净利 **{cb_agg['profit']:,.2f} 元**"
+        f"（净结算 {cb_agg['net']:,.2f} 元，剩余成本 {cb_agg['cost']:,.2f} 元）"
+        + (f"；缺成本 {cb_agg['missing']} 笔未计入" if cb_agg['missing'] else ""),
         "",
         f"**未签收预估净利：{est_profit:,.2f} 元**",
         f"进行中：{len(active)} 笔（有成本 {active_cost_ok} 笔，缺成本 {est_missing} 笔）",
