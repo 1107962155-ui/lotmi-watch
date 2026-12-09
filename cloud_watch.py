@@ -58,7 +58,7 @@ def iso(d: dt.datetime) -> str:
     return d.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def api_post(path: str, payload: dict, retries: int = 3) -> dict:
+def api_post(path: str, payload: dict, retries: int = 5) -> dict:
     req = urllib.request.Request(API + path,
                                  data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                                  method="POST")
@@ -70,7 +70,14 @@ def api_post(path: str, payload: dict, retries: int = 3) -> dict:
             with urllib.request.urlopen(req, timeout=90) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"HTTP {exc.code} {path}: {exc.read().decode('utf-8', 'replace')[:200]}") from exc
+            body = exc.read().decode("utf-8", "replace")[:200]
+            # 429/5xx 自动重试（限流时退避）
+            if exc.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
+                wait = 3 * (attempt + 1)
+                print(f"  {path} 返回 {exc.code}，{wait}s 后重试")
+                time.sleep(wait)
+                continue
+            raise RuntimeError(f"HTTP {exc.code} {path}: {body}") from exc
         except (urllib.error.URLError, TimeoutError):
             if attempt == retries - 1:
                 raise
@@ -125,7 +132,7 @@ def fetch_delivered() -> list[dict]:
         cursor = resp.get("cursor") or ""
         if not resp.get("has_next") or not batch:
             break
-        time.sleep(0.1)
+        time.sleep(0.4)
     return out
 
 
@@ -136,7 +143,7 @@ def fetch_accruals(numbers: list[str]) -> dict:
         resp = api_post("/v1/finance/accrual/postings", {"posting_numbers": batch})
         for row in resp.get("posting_accruals") or []:
             out[row["posting_number"]] = row.get("accruals") or []
-        time.sleep(0.2)
+        time.sleep(1.0)
     return out
 
 
