@@ -1,16 +1,9 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""每日利润日报：按「签收日期」统计新增签收 / 累计已签收 / 冲销退款利润，PushPlus 推到微信。
+"""每日利润日报（早晚各一次）：新增签收 / 累计利润 / 冲销退款（含部分退款）/ 未签收预估净利。
 
-口径（重要）：
-- 签收日期 = 财务应计日期 accrual_date，和平台页面「已签收」列一致；
-- 下单日期 = in_process_at（汇率按它取）；
-- 累计数据每次全量拉取、按货件编号去重、全量重算，不累加 → 不会重复统计；
-- 新增签收 = 签收日期不在「已上报日期」列表里的那些日期（状态存在 daily_state.json），
-  漏跑会补报、跑多次也不会重复；
-- 退款/冲销订单会从“正常已签收”挪到“冲销”，累计以最新为准。
-
-环境变量：LOTMI_CLIENT_ID / LOTMI_API_KEY / PUSHPLUS_TOKEN / COSTS_JSON
+防重复：累计全量重算、按货件编号去重；新增签收按「签收日期（应计日期）」+ 已上报日期清单去重。
+部分退款：收入取退款后净值；成本只算剩余商品（全额退款且被平台销毁/移交的，货损计入成本）。
 """
 from __future__ import annotations
 
@@ -30,16 +23,21 @@ BJ = dt.timezone(dt.timedelta(hours=8))
 STATE = BASE / "daily_state.json"
 SUMMARY = BASE / "daily_summary.json"
 
+DISPOSAL_STATES = {"Утилизирован маркетплейсом", "Утилизирован", "Передан партнёру", "На утилизации"}
+MONEY_STATES = {"Деньги возвращены", "Вы вернули часть денег", "Компенсировали покупателю"}
+
+
+def now_utc() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
 
 def fetch_all_active(since: dt.datetime) -> list[dict]:
     out, cursor = [], ""
     while True:
-        payload = {
-            "filter": {"since": since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                       "to": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                       "statuses": ["awaiting_packaging", "awaiting_deliver", "delivering"]},
-            "limit": 100, "sort_dir": "DESC",
-        }
+        payload = {"filter": {"since": since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                              "to": now_utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                              "statuses": ["awaiting_packaging", "awaiting_deliver", "delivering"]},
+                   "limit": 100, "sort_dir": "DESC"}
         if cursor:
             payload["cursor"] = cursor
         resp = cw.api_post("/v4/posting/fbs/list", payload)
@@ -49,6 +47,36 @@ def fetch_all_active(since: dt.datetime) -> list[dict]:
         if not resp.get("has_next") or not batch or len(out) >= 1000:
             break
     return out
+
+
+def fetch_return_states() -> dict:
+    """货件号 → 退货状态名（优先退款/销毁类）。"""
+    out: dict = defaultdict(list)
+    last_id = 0
+    while True:
+        payload = {"filter": {"created_at": {"from": "2026-06-01T00:00:00Z",
+                                             "to": now_utc().strftime("%Y-%m-%dT%H:%M:%SZ")}},
+                   "limit": 1000}
+        if last_id:
+            payload["last_id"] = last_id
+        resp = cw.api_post("/v2/returns/rfbs/list", payload)
+        batch = resp.get("returns") or []
+        for r in batch:
+            st = (r.get("state") or {}).get("state_name") or ""
+            out[r.get("posting_number")].append(st)
+        if not batch or len(batch) < 1000:
+            break
+        last_id = batch[-1].get("return_id") or 0
+    primary = {}
+    for pn, states in out.items():
+        for pref in (MONEY_STATES, DISPOSAL_STATES):
+            hit = [s for s in states if s in pref]
+            if hit:
+                primary[pn] = hit[0]
+                break
+        else:
+            primary[pn] = states[0]
+    return primary
 
 
 def load_push_token() -> str:
@@ -96,8 +124,10 @@ def main() -> None:
     postings = cw.fetch_delivered()
     accruals = cw.fetch_accruals([p["posting_number"] for p in postings])
     types = cw.fetch_types()
+    return_states = fetch_return_states()
+    stats, gstats, _ = cw.build_stats(postings, accruals, types)
 
-    # 汇率：按下单日期用已签收订单反推（RUB/CNY）
+    # 汇率（RUB/CNY）按下单日反推
     rates_by_date: dict = {}
     for p in postings:
         listed = sum(float(pr["price"]["amount"]) * int(pr.get("quantity") or 1)
@@ -105,11 +135,9 @@ def main() -> None:
         rev = sum(float((a.get("seller_price") or {}).get("amount") or 0)
                   for a in accruals.get(p["posting_number"], [])
                   if types.get(a.get("type_id")) == "SaleCommission")
-        if listed > 0:
-            ratio = rev / listed
-            if 8 <= ratio <= 16:
-                day = dt.datetime.fromisoformat(p["in_process_at"].replace("Z", "+00:00")).astimezone(BJ).date()
-                rates_by_date[day] = max(rates_by_date.get(day, 0), ratio)
+        if listed > 0 and 8 <= rev / listed <= 16:
+            day = dt.datetime.fromisoformat(p["in_process_at"].replace("Z", "+00:00")).astimezone(BJ).date()
+            rates_by_date[day] = max(rates_by_date.get(day, 0), rev / listed)
 
     def rate_for(day: dt.date):
         best = None
@@ -125,46 +153,63 @@ def main() -> None:
         order_dt = dt.datetime.fromisoformat(p["in_process_at"].replace("Z", "+00:00")).astimezone(BJ)
         acc_dates = [a.get("accrual_date") for a in acc if a.get("accrual_date")]
         sign_date = dt.date.fromisoformat(Counter(acc_dates).most_common(1)[0][0]) if acc_dates else None
-        sale = comm = deliv = other = 0.0
-        reversal = False
+
+        sale_by_sku: dict = defaultdict(float)
+        comm = deliv = other = 0.0
+        has_neg = False
         for a in acc:
             name = types.get(a.get("type_id"))
             amt = float(a.get("accrued", {}).get("amount") or 0)
             sp = a.get("seller_price") or {}
             if name == "SaleCommission":
                 if sp.get("amount") is not None:
-                    sale += float(sp["amount"])
+                    sale_by_sku[a.get("sku")] += float(sp["amount"])
                     if float(sp["amount"]) < 0:
-                        reversal = True
+                        has_neg = True
                 comm += amt
             elif name == "RfbsGlobalDelivery":
                 deliv += amt
             else:
                 other += amt
+        sale = sum(sale_by_sku.values())
         rate = rate_for(order_dt.date())
         net_rub = sale + comm + deliv + other
-        if net_rub > 0.5:
-            reversal = False  # 只是佣金冲销后重收的修正单
         net_cny = net_rub / rate if rate else None
+        full_reversal = has_neg and net_rub <= 0.5
+        partial_refund = has_neg and not full_reversal and bool(return_states.get(pn))
+        state = return_states.get(pn, "")
+        disposal = state in DISPOSAL_STATES
+
+        # 成本：正常按全部数量；部分退款按剩余（有净销售）的商品；全额退款且销毁的算货损
         cost_sum = 0.0
-        missing_cost = False
+        missing = False
+        kept_qty = 0
         for pr in p.get("products") or []:
             offer = pr.get("offer_id") or ""
+            sku = pr.get("sku")
             qty = int(pr.get("quantity") or 1)
-            c = costs.get(str(offer))
-            if c is None:
-                missing_cost = True
+            if full_reversal:
+                keep = qty if disposal else 0
+            elif partial_refund:
+                keep = qty if sale_by_sku.get(sku, 0) > 0.5 else 0
             else:
-                cost_sum += c * qty
-        rows.append({"posting": pn, "sign_date": sign_date, "net_cny": net_cny,
-                     "cost": cost_sum,
-                     "profit": (net_cny - cost_sum) if (net_cny is not None and not missing_cost) else None,
-                     "reversal": reversal, "missing_cost": missing_cost})
+                keep = qty
+            kept_qty += keep
+            if keep:
+                c = costs.get(str(offer))
+                if c is None:
+                    missing = True
+                else:
+                    cost_sum += c * keep
+        profit = (net_cny - cost_sum) if (net_cny is not None and not missing) else None
+        rows.append({"posting": pn, "sign_date": sign_date, "net_cny": net_cny, "cost": cost_sum,
+                     "profit": profit, "reversal": full_reversal,
+                     "partial": partial_refund, "missing": missing, "kept_qty": kept_qty})
 
     normal = [r for r in rows if not r["reversal"]]
     cb = [r for r in rows if r["reversal"]]
 
-    # 已上报签收日期（去重）
+    # 新增签收：已上报签收日期去重
     state = {"reported_sign_dates": [], "last_run": None}
     if STATE.exists():
         try:
@@ -191,11 +236,50 @@ def main() -> None:
     new_agg = agg(new_rows)
     total = agg(normal)
     cb_agg = agg(cb)
-    pend = fetch_all_active(now - dt.timedelta(days=30))
+    partial_count = sum(1 for r in normal if r["partial"])
 
-    lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d}**", ""]
+    # 未签收预估净利
+    active = fetch_all_active(now - dt.timedelta(days=30))
+    est_net = est_profit = 0.0
+    est_missing = 0
+    stat_map = stats
+    for p in active:
+        order_dt = dt.datetime.fromisoformat(p["in_process_at"].replace("Z", "+00:00")).astimezone(BJ)
+        rate = rate_for(order_dt.date())
+        weight = sum(float(pr.get("weight") or 0) * int(pr.get("quantity") or 1) for pr in p.get("products") or [])
+        p_net = p_cost = 0.0
+        p_missing = False
+        for pr in p.get("products") or []:
+            offer = pr.get("offer_id") or ""
+            qty = int(pr.get("quantity") or 1)
+            listed = float(pr["price"]["amount"]) * qty if pr.get("price") else 0.0
+            st = stat_map.get(offer)
+            if st:
+                factor = st.get("factor") if st.get("factor") is not None else gstats["factor"]
+                cr = st.get("comm") if st.get("comm") is not None else gstats["comm"]
+                orr = st.get("other") if st.get("other") is not None else gstats["other"]
+                du = st.get("deliv") if st.get("deliv") is not None else gstats["deliv"]
+                rev = listed * (rate or 0) * factor
+                p_net += rev + rev * cr + rev * orr + du * qty
+            else:
+                rev = listed * (rate or 0)
+                p_net += rev + rev * gstats["comm"] + rev * gstats["other"] + gstats["deliv"]
+            c = costs.get(str(offer))
+            if c is None:
+                p_missing = True
+            else:
+                p_cost += c * qty
+        if p_net:
+            est_net += p_net / rate if rate else 0
+        if p_missing:
+            est_missing += 1
+        else:
+            est_profit += (p_net / rate if rate else 0) - p_cost
+    active_cost_ok = len(active) - est_missing
+
+    lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", ""]
     if first_run:
-        lines += [f"**首次运行：已记录 {len(sign_dates)} 个签收日、{total['count']} 笔已签收作为基线（之后自动统计新增）**", ""]
+        lines += [f"**首次运行：已记录 {len(sign_dates)} 个签收日、{total['count']} 笔已签收作为基线**", ""]
     elif new_dates:
         lines.append(f"**新增签收（{len(new_dates)} 个签收日）：{new_agg['count']} 笔**")
         by_date = defaultdict(list)
@@ -203,6 +287,8 @@ def main() -> None:
             by_date[r["sign_date"]].append(r)
         for d in new_dates:
             a = agg(by_date[d])
+            if a["count"] == 0:
+                continue
             lines.append(f"· {d:%m-%d}：{a['count']} 笔，毛利 {a['profit']:,.2f} 元" +
                          (f"（缺成本 {a['missing']} 笔）" if a['missing'] else ""))
         lines += [f"新增净结算：{new_agg['net']:,.2f} 元 · 新增成本：{new_agg['cost']:,.2f} 元",
@@ -213,18 +299,23 @@ def main() -> None:
         f"**累计已签收：{total['count']} 笔**",
         f"累计净利润：**{total['profit']:,.2f} 元**" + (f"（缺成本 {total['missing']} 笔未计入）" if total['missing'] else ""),
         f"有成本覆盖：{total['count'] - total['missing']}/{total['count']} 笔",
+        f"其中部分退款：{partial_count} 笔（已按剩余商品计成本）",
         "",
-        f"冲销/退款：{cb_agg['count']} 笔，影响 **{cb_agg['net']:,.2f} 元**",
-        f"进行中订单：{len(pend)} 笔（等待备货/等待发运/运输中）",
+        f"冲销/退款：{cb_agg['count']} 笔，实际净利 **{cb_agg['profit']:,.2f} 元**（净结算 {cb_agg['net']:,.2f} 元，剩余成本 {cb_agg['cost']:,.2f} 元）",
         "",
-        "口径：签收日期取应计日期；全量重算、按货件编号去重，不重复统计。",
+        f"**未签收预估净利：{est_profit:,.2f} 元**",
+        f"进行中：{len(active)} 笔（有成本 {active_cost_ok} 笔，缺成本 {est_missing} 笔）",
+        "",
+        "口径：签收日期=应计日期；全量重算、按货件编号去重，不重复统计。",
     ]
     msg = "\n".join(lines)
     cw.push_wechat(f"Lotmi 利润日报 {now:%Y-%m-%d}", msg)
     SUMMARY.write_text(json.dumps({
         "date": now.strftime("%Y-%m-%d"), "first_run": first_run,
         "new_dates": [d.isoformat() for d in new_dates], "new": new_agg,
-        "total": total, "chargeback": cb_agg, "pending": len(pend), "cost_skus": len(costs),
+        "total": total, "chargeback": cb_agg, "partial_refund": partial_count,
+        "pending_est_profit": round(est_profit, 2), "pending": len(active),
+        "pending_missing_cost": est_missing, "cost_skus": len(costs),
     }, ensure_ascii=False, indent=1), encoding="utf-8")
     print(msg)
 
