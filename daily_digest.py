@@ -313,6 +313,71 @@ def main() -> None:
     cur_st = month_stats.get(cur_m, {"count": 0, "profit": 0.0})
     prev_st = month_stats.get(prev_m, {"count": 0, "profit": 0.0})
 
+    # 今日出单利润 + 平台待结余额
+    start_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        resp = cw.api_post("/v4/posting/fbs/list", {"filter": {
+            "since": start_today.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "to": now.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "statuses": ["awaiting_packaging", "awaiting_deliver", "delivering", "delivered"]},
+            "limit": 100, "sort_dir": "DESC"})
+        today_posts = resp.get("postings") or []
+    except Exception:
+        today_posts = []
+    today_cnt = 0
+    today_profit = 0.0
+    today_missing = 0
+    for p in today_posts:
+        od = dt.datetime.fromisoformat(p["in_process_at"].replace("Z", "+00:00")).astimezone(BJ)
+        if od.date() != start_today.date():
+            continue
+        today_cnt += 1
+        rate = rate_for(od.date())
+        p_net = p_cost = 0.0
+        miss = False
+        for pr in p.get("products") or []:
+            offer = pr.get("offer_id") or ""
+            qty = int(pr.get("quantity") or 1)
+            listed = float(pr["price"]["amount"]) * qty if pr.get("price") else 0.0
+            st = stats.get(offer) or {}
+            factor = st.get("factor") if st.get("factor") is not None else gstats["factor"]
+            cr = st.get("comm") if st.get("comm") is not None else gstats["comm"]
+            orr = st.get("other") if st.get("other") is not None else gstats["other"]
+            du = st.get("deliv") if st.get("deliv") is not None else gstats["deliv"]
+            rev = listed * (rate or 0) * factor
+            p_net += rev + rev * cr + rev * orr + du * qty
+            c = costs.get(str(offer))
+            if c is None:
+                miss = True
+            else:
+                p_cost += c * qty
+        if miss:
+            today_missing += 1
+        else:
+            today_profit += (p_net / (rate or 1)) - p_cost
+
+    # 余额报告只认 1-15 / 16-月末 周期，必须按周期窗口查
+    ws_start = today.replace(day=1) if today.day <= 15 else today.replace(day=16)
+    prev_end = ws_start - dt.timedelta(days=1)
+    prev_start = prev_end.replace(day=1) if prev_end.day <= 15 else prev_end.replace(day=16)
+    closing_rub, pays = 0.0, []
+    for dfrom, dto in ((ws_start, today), (prev_start, prev_end)):
+        try:
+            bals = cw.api_post("/v1/finance/balance", {
+                "date_from": dfrom.isoformat(), "date_to": dto.isoformat()})
+            bt = bals.get("total") or {}
+            closing_rub = float((bt.get("closing_balance") or {}).get("value") or 0)
+            pays = [abs(float(x.get("value") or 0)) for x in (bt.get("payments") or [])
+                    if float(x.get("value") or 0) != 0]
+            if closing_rub or pays:
+                break
+        except Exception:
+            continue
+    last_pay = max(pays) if pays else 0.0
+    fx = rate_for(today)
+    closing_cny = closing_rub / fx if fx else 0
+    last_pay_cny = last_pay / fx if fx else 0
+    reach = closing_cny >= 6500
     lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", ""]
     if first_run:
         lines += [f"**首次运行：已记录 {len(sign_dates)} 个签收日、{total['count']} 笔已签收作为基线**", ""]
@@ -356,8 +421,12 @@ def main() -> None:
         "",
         f"本月利润：{cur_st['profit']:,.2f} 元（{cur_st['count']} 笔）",
         f"上月利润：{prev_st['profit']:,.2f} 元（{prev_st['count']} 笔）",
-        f"当月预估回款：{payout_cur:,.2f} 元（本月1-15日签收 {cur_1_15:,.2f} + 上月16-末 {prev_16:,.2f}）",
-        f"下月预估回款：{payout_next:,.2f} 元（本月16-末签收，下月10日左右到）",
+        f"今日出单：{today_cnt} 笔，预估毛利合计 **{today_profit:,.2f} 元**" +
+        (f"（缺成本 {today_missing} 笔未计入）" if today_missing else ""),
+        "",
+        f"平台待结余额：{closing_rub:,.2f} RUB ≈ **{closing_cny:,.2f} 元**",
+        f"打款门槛 6,500 元：{'✅ 已达标，等平台打款' if reach else '❌ 未达标，继续累计'}",
+        f"上次实际打款：{last_pay:,.2f} RUB ≈ {last_pay_cny:,.2f} 元",
         "",
         "口径：签收日期=应计日期；全量重算、按货件编号去重，不重复统计。",
     ]
