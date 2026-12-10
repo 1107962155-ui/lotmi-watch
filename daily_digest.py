@@ -280,6 +280,39 @@ def main() -> None:
             est_profit += (p_net / rate if rate else 0) - p_cost
     active_cost_ok = len(active) - est_missing
 
+    # 新增签收明细（带图片）+ 月度/回款
+    new_skus = [it["sku"] for r in new_rows for it in r.get("items", [])]
+    try:
+        images = cw.fetch_image_urls(new_skus) if new_skus else {}
+    except Exception:
+        images = {}
+
+    today = now.date()
+    cur_m = today.strftime("%Y-%m")
+    prev_m = (today.replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m")
+    month_stats = {}
+    for r in normal:
+        if not r["sign_date"]:
+            continue
+        m = r["sign_date"].strftime("%Y-%m")
+        st = month_stats.setdefault(m, {"count": 0, "net": 0.0, "cost": 0.0, "profit": 0.0})
+        st["count"] += 1
+        st["net"] += r["net_cny"] or 0
+        if r["profit"] is not None:
+            st["cost"] += r["cost"]
+            st["profit"] += r["profit"]
+    cash = [{"month": r["sign_date"].strftime("%Y-%m"), "day": r["sign_date"].day, "net": r["net_cny"] or 0}
+            for r in rows if r["sign_date"]]
+    def cash_sum(month, dmin, dmax):
+        return sum(c["net"] for c in cash if c["month"] == month and dmin <= c["day"] <= dmax)
+    cur_1_15 = cash_sum(cur_m, 1, 15)
+    cur_16 = cash_sum(cur_m, 16, 31)
+    prev_16 = cash_sum(prev_m, 16, 31)
+    payout_cur = cur_1_15 + prev_16
+    payout_next = cur_16
+    cur_st = month_stats.get(cur_m, {"count": 0, "profit": 0.0})
+    prev_st = month_stats.get(prev_m, {"count": 0, "profit": 0.0})
+
     lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", ""]
     if first_run:
         lines += [f"**首次运行：已记录 {len(sign_dates)} 个签收日、{total['count']} 笔已签收作为基线**", ""]
@@ -294,6 +327,16 @@ def main() -> None:
                 continue
             lines.append(f"· {d:%m-%d}：{a['count']} 笔，毛利 {a['profit']:,.2f} 元" +
                          (f"（缺成本 {a['missing']} 笔）" if a['missing'] else ""))
+        # 每笔新签收的货件编号 / 货号 / 图片（最多列 15 笔）
+        for r in new_rows[:15]:
+            it = r.get("items") or [{}]
+            offer = "/".join(i.get("offer", "") for i in it)
+            lines.append(f"   📦 {r['posting']} | {offer} | 净利 {r['profit'] if r['profit'] is not None else '缺成本'}")
+            url = images.get(it[0].get("sku", ""))
+            if url:
+                lines.append(f"   ![图]({url})")
+        if len(new_rows) > 15:
+            lines.append(f"   …其余 {len(new_rows) - 15} 笔略")
         lines += [f"新增净结算：{new_agg['net']:,.2f} 元 · 新增成本：{new_agg['cost']:,.2f} 元",
                   f"新增毛利：**{new_agg['profit']:,.2f} 元**", ""]
     else:
@@ -310,6 +353,11 @@ def main() -> None:
         "",
         f"**未签收预估净利：{est_profit:,.2f} 元**",
         f"进行中：{len(active)} 笔（有成本 {active_cost_ok} 笔，缺成本 {est_missing} 笔）",
+        "",
+        f"本月利润：{cur_st['profit']:,.2f} 元（{cur_st['count']} 笔）",
+        f"上月利润：{prev_st['profit']:,.2f} 元（{prev_st['count']} 笔）",
+        f"当月预估回款：{payout_cur:,.2f} 元（本月1-15日签收 {cur_1_15:,.2f} + 上月16-末 {prev_16:,.2f}）",
+        f"下月预估回款：{payout_next:,.2f} 元（本月16-末签收，下月10日左右到）",
         "",
         "口径：签收日期=应计日期；全量重算、按货件编号去重，不重复统计。",
     ]
