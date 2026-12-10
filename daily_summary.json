@@ -1,5 +1,5 @@
 {
- "date": "2026-12-10",
+ "date": "2026-12-11",
  "first_run": false,
  "new_dates": [],
  "new": {
@@ -24,8 +24,8 @@
   "missing": 3
  },
  "partial_refund": 1,
- "pending_est_profit": 20077.39,
- "pending": 230,
+ "pending_est_profit": 20290.89,
+ "pending": 232,
  "pending_missing_cost": 1,
  "cost_skus": 88
 }
