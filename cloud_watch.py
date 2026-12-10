@@ -119,6 +119,24 @@ def load_costs() -> dict:
 
 # --------------------------- 历史统计 ---------------------------
 
+def fetch_image_urls(skus: list[str]) -> dict:
+    """SKU → 主图 URL（用于推送消息里带商品图片）。"""
+    out = {}
+    skus = [str(x) for x in skus if x]
+    if not skus:
+        return out
+    try:
+        resp = api_post("/v3/product/info/list", {"sku": skus})
+        for it in resp.get("items") or []:
+            imgs = it.get("primary_image") or it.get("images") or []
+            url = imgs[0] if isinstance(imgs, list) and imgs else (imgs if isinstance(imgs, str) else "")
+            if url:
+                out[str(it.get("sku"))] = url
+    except Exception as exc:  # noqa: BLE001
+        print("  图片获取失败：", exc)
+    return out
+
+
 def fetch_delivered() -> list[dict]:
     out, cursor = [], ""
     while True:
@@ -298,7 +316,7 @@ def estimate(p: dict, stats: dict, gstats: dict, rate_map: dict, costs: dict) ->
         rev = listed * (rate or 0) * factor
         net_rub += rev + rev * comm_r + rev * other_r + deliv_u * qty
         cost_sum += cost * qty
-        lines.append({"offer": offer, "qty": qty, "listed": listed})
+        lines.append({"offer": offer, "qty": qty, "listed": listed, "sku": str(pr.get("sku"))})
     net_cny = net_rub / rate if rate else None
     ok = not reasons and net_cny is not None
     return {"ok": ok, "net_cny": net_cny, "cost": cost_sum,
@@ -306,7 +324,7 @@ def estimate(p: dict, stats: dict, gstats: dict, rate_map: dict, costs: dict) ->
             "rate": rate, "order_dt": order_dt, "reasons": reasons, "lines": lines}
 
 
-def format_msg(p: dict, est: dict) -> tuple[str, str]:
+def format_msg(p: dict, est: dict, images: dict | None = None) -> tuple[str, str]:
     pn = p.get("posting_number", "")
     title = f"新订单 {pn}"
     lines = [
@@ -316,6 +334,9 @@ def format_msg(p: dict, est: dict) -> tuple[str, str]:
     ]
     for ln in est["lines"]:
         lines.append(f"· {ln['offer']} × {ln['qty']}｜挂牌 {ln['listed']:.0f} CNY")
+        url = (images or {}).get(ln.get("sku", ""))
+        if url:
+            lines.append(f"![商品图]({url})")
     if est["ok"]:
         lines += ["", f"**预估利润：{est['profit']:,.2f} CNY**",
                   f"预估净结算：{est['net_cny']:,.2f} CNY（汇率 {est['rate']:.4f}）",
@@ -371,9 +392,11 @@ def main() -> None:
 
     new = [p for p in active if p["posting_number"] not in seen]
     print(f"进行中 {len(active)} 笔，新订单 {len(new)} 笔")
+    new_skus = [str(pr.get("sku")) for p in new for pr in p.get("products") or []]
+    images = fetch_image_urls(new_skus) if new else {}
     for p in new:
         est = estimate(p, stats, gstats, rate_map, costs)
-        title, msg = format_msg(p, est)
+        title, msg = format_msg(p, est, images)
         push_wechat(title, msg)
         seen.add(p["posting_number"])
     state["seen"] = sorted(seen)
