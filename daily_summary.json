@@ -19,13 +19,13 @@
  "chargeback": {
   "count": 8,
   "net": -237.58579506947285,
-  "cost": 348.0,
-  "profit": -517.4797068567607,
-  "missing": 3
+  "cost": 440.9,
+  "profit": -678.4857950694727,
+  "missing": 0
  },
  "partial_refund": 1,
  "pending_est_profit": 20290.89,
  "pending": 232,
  "pending_missing_cost": 1,
- "cost_skus": 88
+ "cost_skus": 91
 }
