@@ -58,7 +58,7 @@ def iso(d: dt.datetime) -> str:
     return d.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def api_post(path: str, payload: dict, retries: int = 5) -> dict:
+def api_post(path: str, payload: dict, retries: int = 8) -> dict:
     req = urllib.request.Request(API + path,
                                  data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                                  method="POST")
@@ -68,12 +68,14 @@ def api_post(path: str, payload: dict, retries: int = 5) -> dict:
     for attempt in range(retries):
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                data = json.loads(resp.read().decode("utf-8"))
+                time.sleep(1.5)
+                return data
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")[:200]
             # 429/5xx 自动重试（限流时退避）
             if exc.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
-                wait = 3 * (attempt + 1)
+                wait = 8 + 4 * attempt
                 print(f"  {path} 返回 {exc.code}，{wait}s 后重试")
                 time.sleep(wait)
                 continue
@@ -147,7 +149,7 @@ def _local_online() -> bool:
         data = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
         content = base64.b64decode(data.get("content") or "").decode()
         ts = json.loads(content).get("ts") or 0
-        return (time.time() - float(ts)) < 240
+        return (time.time() - float(ts)) < 900
     except Exception:
         return False
 
