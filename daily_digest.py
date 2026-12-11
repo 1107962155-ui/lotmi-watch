@@ -390,6 +390,12 @@ def main() -> None:
     closing_cny = closing_rub / fx if fx else 0
     last_pay_cny = last_pay / fx if fx else 0
     reach = closing_cny >= 6500
+    # 新增签收固定按“前一天”统计
+    yday = now.date() - dt.timedelta(days=1)
+    new_dates = [yday]
+    new_rows = [r for r in normal if r["sign_date"] == yday]
+    new_agg = agg(new_rows)
+    first_run = False
     lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", "",
              f"昨日出单：{yest_cnt} 笔，预估毛利合计 **{yest_profit:,.2f} 元**" +
              (f"（缺成本 {yest_missing} 笔未计入）" if yest_missing else ""),
@@ -399,7 +405,10 @@ def main() -> None:
     if first_run:
         lines += [f"**首次运行：已记录 {len(sign_dates)} 个签收日、{total['count']} 笔已签收作为基线**", ""]
     elif new_dates:
-        lines.append(f"**新增签收（{len(new_dates)} 个签收日）：{new_agg['count']} 笔**")
+        if new_agg["count"] == 0:
+            lines.append(f"**{yday:%m-%d} 无新增签收**")
+        else:
+            lines.append(f"**{yday:%m-%d} 新增签收：{new_agg['count']} 笔，合计新增毛利 {new_agg['profit']:,.2f} 元**")
         by_date = defaultdict(list)
         for r in new_rows:
             by_date[r["sign_date"]].append(r)
@@ -419,10 +428,11 @@ def main() -> None:
                 lines.append(f"   ![图]({url})")
         if len(new_rows) > 15:
             lines.append(f"   …其余 {len(new_rows) - 15} 笔略")
-        lines += [f"新增净结算：{new_agg['net']:,.2f} 元 · 新增成本：{new_agg['cost']:,.2f} 元",
-                  f"新增毛利：**{new_agg['profit']:,.2f} 元**", ""]
+        if new_agg["count"]:
+            lines += [f"新增净结算：{new_agg['net']:,.2f} 元 · 新增成本：{new_agg['cost']:,.2f} 元",
+                      f"新增毛利：**{new_agg['profit']:,.2f} 元**", ""]
     else:
-        lines += ["**本次无新增签收（自上次运行以来）**", ""]
+        lines += [f"**{yday:%m-%d} 无新增签收**", ""]
     lines += [
         f"**累计已签收：{total['count']} 笔**",
         f"累计净利润：**{total['profit']:,.2f} 元**" + (f"（缺成本 {total['missing']} 笔未计入）" if total['missing'] else ""),
