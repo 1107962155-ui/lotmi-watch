@@ -137,6 +137,21 @@ def fetch_image_urls(skus: list[str]) -> dict:
     return out
 
 
+def _local_online() -> bool:
+    """本地监听在线时（心跳 < 240 秒），云端不再推送，避免重复。"""
+    import base64, time, urllib.request
+    try:
+        req = urllib.request.Request(
+            "https://api.github.com/repos/1107962155-ui/lotmi-watch/contents/%E5%BF%83%E8%B7%B3.json",
+            headers={"User-Agent": "lotmi-cloud"})
+        data = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
+        content = base64.b64decode(data.get("content") or "").decode()
+        ts = json.loads(content).get("ts") or 0
+        return (time.time() - float(ts)) < 240
+    except Exception:
+        return False
+
+
 def fetch_delivered() -> list[dict]:
     out, cursor = [], ""
     while True:
@@ -394,7 +409,11 @@ def main() -> None:
     print(f"进行中 {len(active)} 笔，新订单 {len(new)} 笔")
     new_skus = [str(pr.get("sku")) for p in new for pr in p.get("products") or []]
     images = fetch_image_urls(new_skus) if new else {}
+    local_online = _local_online()
     for p in new:
+        if local_online:
+            print('  本地监听在线，云端跳过推送')
+            continue
         est = estimate(p, stats, gstats, rate_map, costs)
         title, msg = format_msg(p, est, images)
         push_wechat(title, msg)
