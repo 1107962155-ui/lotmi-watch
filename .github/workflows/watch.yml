@@ -1,8 +1,7 @@
 name: lotmi-order-watch
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
+  workflow_dispatch:
   workflow_dispatch:
 
 permissions:
