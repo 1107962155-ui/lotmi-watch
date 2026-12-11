@@ -405,6 +405,14 @@ def main() -> None:
     _cd = [r["sign_date"] for r in cb if r["sign_date"]]
     cb_range = f"{min(_cd):%m-%d} ~ {max(_cd):%m-%d}" if _cd else "-"
 
+    _rl = {}
+    for _cand in (BASE / "退货损失.json", BASE.parent / "退货损失.json"):
+        try:
+            _rl = json.loads(_cand.read_text(encoding="utf-8"))
+            break
+        except Exception:
+            continue
+
     lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", "",
              f"昨日出单：{yest_cnt} 笔，预估毛利合计 **{yest_profit:,.2f} 元**" +
              (f"（缺成本 {yest_missing} 笔未计入）" if yest_missing else ""),
@@ -457,6 +465,9 @@ def main() -> None:
         f"冲销/退款（{cb_range}）：{cb_agg['count']} 笔（含部分退款 {partial_count} 笔），实际净利 **{cb_agg['profit']:,.2f} 元**"
         f"（净结算 {cb_agg['net']:,.2f} 元，剩余成本 {cb_agg['cost']:,.2f} 元）"
         + (f"；缺成本 {cb_agg['missing']} 笔未计入" if cb_agg['missing'] else ""),
+        "",
+        f"未签收退货货损：{_rl.get('未签收退货货损', 0):,.2f} 元（{_rl.get('未签收笔数', 0)} 笔，缺成本 {_rl.get('未签收缺成本', 0)} 笔）",
+        f"已签收待冲销货损：{_rl.get('已签收待冲销货损', 0):,.2f} 元（{_rl.get('已签收待冲销笔数', 0)} 笔）",
         "",
         f"**未签收预估净利：{est_profit:,.2f} 元**",
         f"进行中：{len(active)} 笔（有成本 {active_cost_ok} 笔，缺成本 {est_missing} 笔）",
