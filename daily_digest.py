@@ -395,6 +395,10 @@ def main() -> None:
     new_dates = [yday]
     new_rows = [r for r in normal if r["sign_date"] == yday]
     new_agg = agg(new_rows)
+    y_cb = [r for r in cb if r["sign_date"] == yday]
+    y_cb_profit = sum(r["profit"] for r in y_cb if r["profit"] is not None)
+    y_cb_missing = sum(1 for r in y_cb if r["profit"] is None)
+    y_net = new_agg["profit"] + y_cb_profit
     first_run = False
     lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", "",
              f"昨日出单：{yest_cnt} 笔，预估毛利合计 **{yest_profit:,.2f} 元**" +
@@ -405,10 +409,14 @@ def main() -> None:
     if first_run:
         lines += [f"**首次运行：已记录 {len(sign_dates)} 个签收日、{total['count']} 笔已签收作为基线**", ""]
     elif new_dates:
-        if new_agg["count"] == 0:
+        if new_agg["count"] == 0 and not y_cb:
             lines.append(f"**{yday:%m-%d} 无新增签收**")
         else:
-            lines.append(f"**{yday:%m-%d} 新增签收：{new_agg['count']} 笔，合计新增毛利 {new_agg['profit']:,.2f} 元**")
+            lines.append(f"**{yday:%m-%d} 新增签收：{new_agg['count']} 笔，签收毛利 {new_agg['profit']:,.2f} 元**")
+            if y_cb:
+                lines.append(f"退款/销毁/拒收：{len(y_cb)} 笔，亏损 {y_cb_profit:,.2f} 元" +
+                             (f"（缺成本 {y_cb_missing} 笔未计入）" if y_cb_missing else ""))
+                lines.append(f"**{yday:%m-%d} 净毛利：{y_net:,.2f} 元**")
         by_date = defaultdict(list)
         for r in new_rows:
             by_date[r["sign_date"]].append(r)
