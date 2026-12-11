@@ -1,9 +1,7 @@
 name: lotmi-daily-digest
 
 on:
-  schedule:
-    - cron: "0 4 * * *"    # 北京时间 12:00
-    - cron: "59 15 * * *"  # 北京时间 23:59
+  workflow_dispatch:
   workflow_dispatch:
 
 permissions:
