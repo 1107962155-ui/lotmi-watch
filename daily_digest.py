@@ -400,6 +400,11 @@ def main() -> None:
     y_cb_missing = sum(1 for r in y_cb if r["profit"] is None)
     y_net = new_agg["profit"] + y_cb_profit
     first_run = False
+    _sd = [r["sign_date"] for r in normal if r["sign_date"]]
+    sign_range = f"{min(_sd):%m-%d} ~ {max(_sd):%m-%d}" if _sd else "-"
+    _cd = [r["sign_date"] for r in cb if r["sign_date"]]
+    cb_range = f"{min(_cd):%m-%d} ~ {max(_cd):%m-%d}" if _cd else "-"
+
     lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", "",
              f"昨日出单：{yest_cnt} 笔，预估毛利合计 **{yest_profit:,.2f} 元**" +
              (f"（缺成本 {yest_missing} 笔未计入）" if yest_missing else ""),
@@ -411,6 +416,7 @@ def main() -> None:
     elif new_dates:
         if new_agg["count"] == 0 and not y_cb:
             lines.append(f"**{yday:%m-%d} 无新增签收**")
+            lines.append("")
         else:
             lines.append(f"**{yday:%m-%d} 新增签收：{new_agg['count']} 笔，签收毛利 {new_agg['profit']:,.2f} 元**")
             if y_cb:
@@ -442,12 +448,13 @@ def main() -> None:
     else:
         lines += [f"**{yday:%m-%d} 无新增签收**", ""]
     lines += [
-        f"**累计已签收：{total['count']} 笔**",
+        f"**累计已签收（{sign_range}）：{total['count']} 笔**",
+        "",
         f"累计净利润：**{total['profit']:,.2f} 元**" + (f"（缺成本 {total['missing']} 笔未计入）" if total['missing'] else ""),
         f"有成本覆盖：{total['count'] - total['missing']}/{total['count']} 笔",
 
         "",
-        f"冲销/退款：{cb_agg['count']} 笔（含部分退款 {partial_count} 笔），实际净利 **{cb_agg['profit']:,.2f} 元**"
+        f"冲销/退款（{cb_range}）：{cb_agg['count']} 笔（含部分退款 {partial_count} 笔），实际净利 **{cb_agg['profit']:,.2f} 元**"
         f"（净结算 {cb_agg['net']:,.2f} 元，剩余成本 {cb_agg['cost']:,.2f} 元）"
         + (f"；缺成本 {cb_agg['missing']} 笔未计入" if cb_agg['missing'] else ""),
         "",
