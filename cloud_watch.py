@@ -412,7 +412,12 @@ def main() -> None:
     new_skus = [str(pr.get("sku")) for p in new for pr in p.get("products") or []]
     images = fetch_image_urls(new_skus) if new else {}
     local_online = _local_online()
+    _seen_now = set()
     for p in new:
+        _pn = p.get("posting_number")
+        if _pn in _seen_now:
+            continue
+        _seen_now.add(_pn)
         if local_online:
             print('  本地监听在线，云端跳过推送')
             continue
