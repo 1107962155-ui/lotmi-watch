@@ -2,7 +2,6 @@ name: lotmi-daily-digest
 
 on:
   workflow_dispatch:
-  workflow_dispatch:
 
 permissions:
   contents: write
