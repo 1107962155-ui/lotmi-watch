@@ -38,5 +38,6 @@ jobs:
             echo "no state change"
           else
             git commit -m "update daily digest state"
-            git push
+            git pull --rebase origin main || true
+          git push
           fi
