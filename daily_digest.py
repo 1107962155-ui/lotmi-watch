@@ -315,9 +315,10 @@ def main() -> None:
 
     # 今日出单利润 + 平台待结余额
     start_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    start_yest = start_today - dt.timedelta(days=1)
     try:
         resp = cw.api_post("/v4/posting/fbs/list", {"filter": {
-            "since": start_today.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "since": start_yest.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "to": now.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "statuses": ["awaiting_packaging", "awaiting_deliver", "delivering", "delivered"]},
             "limit": 100, "sort_dir": "DESC"})
@@ -327,11 +328,17 @@ def main() -> None:
     today_cnt = 0
     today_profit = 0.0
     today_missing = 0
+    yest_cnt = 0
+    yest_profit = 0.0
+    yest_missing = 0
     for p in today_posts:
         od = dt.datetime.fromisoformat(p["in_process_at"].replace("Z", "+00:00")).astimezone(BJ)
-        if od.date() != start_today.date():
+        if od.date() == start_today.date():
+            today_cnt += 1
+        elif od.date() == start_yest.date():
+            yest_cnt += 1
+        else:
             continue
-        today_cnt += 1
         rate = rate_for(od.date())
         p_net = p_cost = 0.0
         miss = False
@@ -352,9 +359,14 @@ def main() -> None:
             else:
                 p_cost += c * qty
         if miss:
-            today_missing += 1
-        else:
+            if od.date() == start_today.date():
+                today_missing += 1
+            else:
+                yest_missing += 1
+        elif od.date() == start_today.date():
             today_profit += (p_net / (rate or 1)) - p_cost
+        else:
+            yest_profit += (p_net / (rate or 1)) - p_cost
 
     # 余额报告只认 1-15 / 16-月末 周期，必须按周期窗口查
     ws_start = today.replace(day=1) if today.day <= 15 else today.replace(day=16)
@@ -378,7 +390,12 @@ def main() -> None:
     closing_cny = closing_rub / fx if fx else 0
     last_pay_cny = last_pay / fx if fx else 0
     reach = closing_cny >= 6500
-    lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", ""]
+    lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", "",
+             f"昨日出单：{yest_cnt} 笔，预估毛利合计 **{yest_profit:,.2f} 元**" +
+             (f"（缺成本 {yest_missing} 笔未计入）" if yest_missing else ""),
+             f"今日出单：{today_cnt} 笔，预估毛利合计 **{today_profit:,.2f} 元**" +
+             (f"（缺成本 {today_missing} 笔未计入）" if today_missing else ""),
+             ""]
     if first_run:
         lines += [f"**首次运行：已记录 {len(sign_dates)} 个签收日、{total['count']} 笔已签收作为基线**", ""]
     elif new_dates:
@@ -421,8 +438,6 @@ def main() -> None:
         "",
         f"本月利润：{cur_st['profit']:,.2f} 元（{cur_st['count']} 笔）",
         f"上月利润：{prev_st['profit']:,.2f} 元（{prev_st['count']} 笔）",
-        f"今日出单：{today_cnt} 笔，预估毛利合计 **{today_profit:,.2f} 元**" +
-        (f"（缺成本 {today_missing} 笔未计入）" if today_missing else ""),
         "",
         f"平台待结余额：{closing_rub:,.2f} RUB ≈ **{closing_cny:,.2f} 元**",
         f"打款门槛 6,500 元：{'✅ 已达标，等平台打款' if reach else '❌ 未达标，继续累计'}",
