@@ -370,16 +370,18 @@ def estimate(p: dict, stats: dict, gstats: dict, rate_map: dict, costs: dict) ->
     net_cny = net_rub / rate if rate else None
     ad_rub = ad_cny = 0.0
     ad_note = ""
+    ad_est = False
     if AD_CTX is not None:
-        ad_rub = AD_CTX.order_ad_rub([ln["offer"] for ln in lines], order_dt.date())
+        ad_rub, ad_est = AD_CTX.ad_fee_for_order([ln["offer"] for ln in lines],
+                                                 order_dt.date(), 7)
         ad_cny = (ad_rub / rate) if (rate and ad_rub) else 0.0
         if not ad_rub:
-            ad_note = "当日该货号无广告花费"
+            ad_note = "当日无数据，近 7 天该货号也无广告花费"
     else:
         ad_note = "未接入广告数据"
     ok = not reasons and net_cny is not None
     return {"ok": ok, "net_cny": net_cny, "cost": cost_sum,
-            "ad_rub": ad_rub, "ad_cny": ad_cny, "ad_note": ad_note,
+            "ad_rub": ad_rub, "ad_cny": ad_cny, "ad_note": ad_note, "ad_est": ad_est,
             "profit": (net_cny - cost_sum - ad_cny) if ok else None,
             "rate": rate, "order_dt": order_dt, "reasons": reasons, "lines": lines}
 
@@ -402,8 +404,8 @@ def format_msg(p: dict, est: dict, images: dict | None = None) -> tuple[str, str
                   f"预估净结算：{est['net_cny']:,.2f} CNY（汇率 {est['rate']:.4f}）",
                   f"预估成本：{est['cost']:,.2f} CNY"]
         if est.get("ad_cny"):
-            lines.append(f"已扣广告费：{est['ad_cny']:,.2f} CNY"
-                         f"（{est['ad_rub']:,.0f} RUB，当日该货号均摊）")
+            tag = "按近 7 天单均估算，当日广告未结算" if est.get("ad_est") else "当日该货号均摊"
+            lines.append(f"已扣广告费：{est['ad_cny']:,.2f} CNY（{est['ad_rub']:,.0f} RUB，{tag}）")
         elif est.get("ad_note"):
             lines.append(f"广告费：{est['ad_note']}")
         lines.append("（按同货号已签收历史比例估算，签收后以实际结算为准）")
