@@ -466,18 +466,6 @@ def push_wechat(title: str, content: str) -> None:
 
 def main() -> None:
     state = load_state()
-    costs = load_costs()
-    init_ads()
-
-    print("拉取已签收历史 ...")
-    delivered = fetch_delivered()
-    accruals = fetch_accruals([p["posting_number"] for p in delivered])
-    types = fetch_types()
-    stats, gstats, rate_map = build_stats(delivered, accruals, types)
-    print(f"已签收 {len(delivered)} 笔，货号 {len(stats)} 个，汇率日期 {len(rate_map)} 个，成本 {len(costs)} 个")
-    print(f"全局兜底：实收率 {gstats['factor']:.4f}，佣金率 {gstats['comm']:.4f}，"
-          f"其他费率 {gstats['other']:.4f}，单件物流 {gstats['deliv']:.2f}")
-
     active = fetch_active(now_utc() - dt.timedelta(days=7))
     seen = set(state.get("seen") or [])
 
@@ -492,6 +480,20 @@ def main() -> None:
 
     new = [p for p in active if p["posting_number"] not in seen]
     print(f"进行中 {len(active)} 笔，新订单 {len(new)} 笔")
+    if not new:
+        print("没有新订单，跳过（不拉历史/广告数据，省运行时间）")
+        return
+
+    # 有新订单时才需要历史比例和广告费
+    costs = load_costs()
+    init_ads()
+    print("拉取已签收历史 ...")
+    delivered = fetch_delivered()
+    accruals = fetch_accruals([p["posting_number"] for p in delivered])
+    types = fetch_types()
+    stats, gstats, rate_map = build_stats(delivered, accruals, types)
+    print(f"已签收 {len(delivered)} 笔，货号 {len(stats)} 个，汇率日期 {len(rate_map)} 个，成本 {len(costs)} 个")
+
     new_skus = [str(pr.get("sku")) for p in new for pr in p.get("products") or []]
     images = fetch_image_urls(new_skus) if new else {}
     local_online = _local_online()
