@@ -1,0 +1,45 @@
+name: lotmi-ads-daily
+
+on:
+  schedule:
+    - cron: "10 4 * * *"   # 北京时间 12:10
+    - cron: "20 15 * * *"  # 北京时间 23:20
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lotmi-ads
+  cancel-in-progress: false
+
+jobs:
+  ads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Ads daily advice
+        continue-on-error: true
+        env:
+          PERF_CLIENT_ID: ${{ secrets.PERF_CLIENT_ID }}
+          PERF_CLIENT_SECRET: ${{ secrets.PERF_CLIENT_SECRET }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+        run: python daily_ad_advisor.py
+
+      - name: Commit advice
+        continue-on-error: true
+        run: |
+          git add ads_advice.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "advice unchanged"
+          else
+            git commit -m "update ads advice" || true
+            git pull --rebase origin main || true
+            git push || true
+          fi
