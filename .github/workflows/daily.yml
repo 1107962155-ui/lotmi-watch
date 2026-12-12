@@ -60,3 +60,24 @@ jobs:
             git commit -m "update daily digest state"
             git push
           fi
+
+      - name: Refresh ads mapping
+        continue-on-error: true
+        env:
+          PERF_CLIENT_ID: ${{ secrets.PERF_CLIENT_ID }}
+          PERF_CLIENT_SECRET: ${{ secrets.PERF_CLIENT_SECRET }}
+          LOTMI_CLIENT_ID: ${{ secrets.LOTMI_CLIENT_ID }}
+          LOTMI_API_KEY: ${{ secrets.LOTMI_API_KEY }}
+        run: python refresh_ads_mapping.py
+
+      - name: Commit ads mapping
+        continue-on-error: true
+        run: |
+          git add ads_mapping.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "mapping unchanged"
+          else
+            git commit -m "refresh ads mapping" || true
+            git pull --rebase origin main || true
+            git push || true
+          fi
