@@ -405,6 +405,15 @@ def main() -> None:
     _cd = [r["sign_date"] for r in cb if r["sign_date"]]
     cb_range = f"{min(_cd):%m-%d} ~ {max(_cd):%m-%d}" if _cd else "-"
 
+    _slot = "noon" if now.hour < 18 else "night"
+    _sent_path = BASE / "daily_sent.json"
+    try:
+        _sent = json.loads(_sent_path.read_text(encoding="utf-8"))
+    except Exception:
+        _sent = {}
+    if _sent.get("date") == now.date().isoformat() and _sent.get("slot") == _slot:
+        print("本时段日报已发送过，跳过")
+        return
     _rl = {}
     for _cand in (BASE / "退货损失.json", BASE.parent / "退货损失.json"):
         try:
@@ -431,20 +440,13 @@ def main() -> None:
                 lines.append(f"退款/销毁/拒收：{len(y_cb)} 笔，亏损 {y_cb_profit:,.2f} 元" +
                              (f"（缺成本 {y_cb_missing} 笔未计入）" if y_cb_missing else ""))
                 lines.append(f"**{yday:%m-%d} 净毛利：{y_net:,.2f} 元**")
-        by_date = defaultdict(list)
-        for r in new_rows:
-            by_date[r["sign_date"]].append(r)
-        for d in new_dates:
-            a = agg(by_date[d])
-            if a["count"] == 0:
-                continue
-            lines.append(f"· {d:%m-%d}：{a['count']} 笔，毛利 {a['profit']:,.2f} 元" +
-                         (f"（缺成本 {a['missing']} 笔）" if a['missing'] else ""))
         # 每笔新签收的货件编号 / 货号 / 图片（最多列 15 笔）
         for r in new_rows[:15]:
             it = r.get("items") or [{}]
-            offer = "/".join(i.get("offer", "") for i in it)
-            lines.append(f"   📦 {r['posting']} | {offer} | 净利 {r['profit'] if r['profit'] is not None else '缺成本'}")
+            offer = "、".join(i.get("offer", "") for i in it if i.get("offer")) or "、".join(str(i.get("sku", "")) for i in it if i.get("sku"))
+            profit_txt = f"{r['profit']:,.2f} 元" if r["profit"] is not None else "缺成本"
+            lines.append("")
+            lines.append(f"📦 {r['posting']}｜{offer}｜净利 {profit_txt}")
             url = images.get(it[0].get("sku", ""))
             if url:
                 lines.append(f"   ![图]({url})")
@@ -483,6 +485,7 @@ def main() -> None:
     ]
     msg = "\n".join(lines)
     cw.push_wechat(f"Lotmi 利润日报 {now:%Y-%m-%d}", msg)
+    _sent_path.write_text(json.dumps({"date": now.date().isoformat(), "slot": _slot}, ensure_ascii=False), encoding="utf-8")
     SUMMARY.write_text(json.dumps({
         "date": now.strftime("%Y-%m-%d"), "first_run": first_run,
         "new_dates": [d.isoformat() for d in new_dates], "new": new_agg,
