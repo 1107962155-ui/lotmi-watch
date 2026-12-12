@@ -121,7 +121,7 @@ import urllib.parse  # noqa: E402  (放在 push_wechat 之后仍可用)
 
 
 def analyze(perf: Perf) -> dict:
-    today = dt.date.today()
+    today = dt.datetime.now(BJ).date()   # 统一按北京时间，避免 runner 用 UTC 差一天
     start = today - dt.timedelta(days=30)
     campaigns = perf.get("/api/client/campaign").get("list", [])
     daily = perf.get(f"/api/client/statistics/daily/json?dateFrom={start}&dateTo={today}").get("rows", [])
