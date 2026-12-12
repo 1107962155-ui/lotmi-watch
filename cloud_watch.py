@@ -25,6 +25,7 @@ import datetime as dt
 import json
 import os
 import statistics
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -38,10 +39,42 @@ API_KEY = os.environ.get("LOTMI_API_KEY") or "b3616b3a-a05c-4ab6-ac25-9d045cdfed
 PUSHPLUS_TOKEN = os.environ.get("PUSHPLUS_TOKEN", "").strip()
 COSTS_JSON = os.environ.get("COSTS_JSON", "").strip()
 INIT_FLAG = os.environ.get("INIT", "").strip() == "1"
+NOW_AD = os.environ.get("ADS_ENABLED", "1").strip() != "0"
 BASE = Path(__file__).resolve().parent
 STATE_PATH = BASE / "cloud_state.json"
 BJ = dt.timezone(dt.timedelta(hours=8))
 DELIVERED_SINCE = "2026-06-30T16:00:00Z"
+
+# 广告费模块：本目录（独立部署）或上级目录（主仓库）都能找到
+for _p in (str(BASE), str(BASE.parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+try:
+    import ads_attribution
+except Exception as _exc:  # noqa: BLE001
+    ads_attribution = None
+    print(f"广告模块未加载（利润不含广告费）：{_exc}")
+
+AD_CTX = None
+
+
+def init_ads() -> None:
+    """加载/刷新广告费上下文；失败不影响推送。"""
+    global AD_CTX
+    if not NOW_AD or ads_attribution is None:
+        return
+    try:
+        ctx = ads_attribution.load_ads()
+        # 独立部署没有本地日数据，用 Performance API 现刷最近 7 天
+        if ads_attribution._creds()[0]:
+            ctx.refresh_daily(7)
+        AD_CTX = ctx if ctx.available else None
+        if AD_CTX:
+            print(f"广告费已接入：{len(AD_CTX.sku_day)} 个(货号,日期) 桶")
+        else:
+            print("广告费未接入：无映射快照/凭据，利润不含广告")
+    except Exception as exc:  # noqa: BLE001
+        print(f"广告费初始化失败（忽略）：{exc}")
 STATUS_CN = {
     "awaiting_packaging": "等待备货",
     "awaiting_deliver": "等待发运",
@@ -335,9 +368,19 @@ def estimate(p: dict, stats: dict, gstats: dict, rate_map: dict, costs: dict) ->
         cost_sum += cost * qty
         lines.append({"offer": offer, "qty": qty, "listed": listed, "sku": str(pr.get("sku"))})
     net_cny = net_rub / rate if rate else None
+    ad_rub = ad_cny = 0.0
+    ad_note = ""
+    if AD_CTX is not None:
+        ad_rub = AD_CTX.order_ad_rub([ln["offer"] for ln in lines], order_dt.date())
+        ad_cny = (ad_rub / rate) if (rate and ad_rub) else 0.0
+        if not ad_rub:
+            ad_note = "当日该货号无广告花费"
+    else:
+        ad_note = "未接入广告数据"
     ok = not reasons and net_cny is not None
     return {"ok": ok, "net_cny": net_cny, "cost": cost_sum,
-            "profit": (net_cny - cost_sum) if ok else None,
+            "ad_rub": ad_rub, "ad_cny": ad_cny, "ad_note": ad_note,
+            "profit": (net_cny - cost_sum - ad_cny) if ok else None,
             "rate": rate, "order_dt": order_dt, "reasons": reasons, "lines": lines}
 
 
@@ -357,8 +400,13 @@ def format_msg(p: dict, est: dict, images: dict | None = None) -> tuple[str, str
     if est["ok"]:
         lines += ["", f"**预估利润：{est['profit']:,.2f} CNY**",
                   f"预估净结算：{est['net_cny']:,.2f} CNY（汇率 {est['rate']:.4f}）",
-                  f"预估成本：{est['cost']:,.2f} CNY",
-                  "（按同货号已签收历史比例估算，签收后以实际结算为准）"]
+                  f"预估成本：{est['cost']:,.2f} CNY"]
+        if est.get("ad_cny"):
+            lines.append(f"已扣广告费：{est['ad_cny']:,.2f} CNY"
+                         f"（{est['ad_rub']:,.0f} RUB，当日该货号均摊）")
+        elif est.get("ad_note"):
+            lines.append(f"广告费：{est['ad_note']}")
+        lines.append("（按同货号已签收历史比例估算，签收后以实际结算为准）")
     else:
         lines += ["", "**⚠️ 无法计算利润**", "原因："] + [f"· {r}" for r in est["reasons"]]
         if est["net_cny"]:
@@ -385,6 +433,7 @@ def push_wechat(title: str, content: str) -> None:
 def main() -> None:
     state = load_state()
     costs = load_costs()
+    init_ads()
 
     print("拉取已签收历史 ...")
     delivered = fetch_delivered()
