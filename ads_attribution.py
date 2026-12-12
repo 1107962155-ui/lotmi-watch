@@ -302,6 +302,30 @@ class AdContext:
             total += bucket["spend"] / n
         return total
 
+    def recent_avg_order_fee(self, offers: list[str], days: int = 7, ref_date=None) -> float:
+        """近 N 天该货号的单均广告费。用于当日广告还没结算时的估算。"""
+        if not self.available:
+            return 0.0
+        ref = ref_date or dt.date.today()
+        if isinstance(ref, str):
+            ref = dt.date.fromisoformat(ref[:10])
+        cutoff = (ref - dt.timedelta(days=days)).isoformat()
+        wanted = {o for o in offers if o}
+        spend = orders = 0.0
+        for (offer, date), b in self.sku_day.items():
+            if offer in wanted and date >= cutoff:
+                spend += b["spend"]
+                orders += b["orders"]
+        return (spend / orders) if orders > 0 else 0.0
+
+    def ad_fee_for_order(self, offers: list[str], day, days: int = 7) -> tuple[float, bool]:
+        """返回 (广告费RUB, 是否为估算)。当日无数据时用近 N 天单均兜底。"""
+        fee = self.order_ad_rub(offers, day)
+        if fee > 0:
+            return fee, False
+        est = self.recent_avg_order_fee(offers, days, day)
+        return est, est > 0
+
     # ---------- 分摊 ----------
     def allocate(self, df, date_col: str, offer_col: str, rev_col: str) -> list[float]:
         """按 (货号, 下单日期) 把当天该货号的广告费全额分到订单行。
