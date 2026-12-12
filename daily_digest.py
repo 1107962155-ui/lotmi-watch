@@ -117,9 +117,19 @@ def load_costs_any() -> dict:
     return {}
 
 
+def ad_cny_for(posting: dict, order_date: dt.date, rate) -> float:
+    """该订单当天应付广告费（CNY）；无广告数据时返回 0。"""
+    ctx = getattr(cw, "AD_CTX", None)
+    if ctx is None or not rate:
+        return 0.0
+    offers = [pr.get("offer_id") or "" for pr in posting.get("products") or []]
+    return ctx.order_ad_rub(offers, order_date) / rate
+
+
 def main() -> None:
     cw.PUSHPLUS_TOKEN = load_push_token()
     costs = load_costs_any()
+    cw.init_ads()
     now = dt.datetime.now(BJ)
     print(f"日报时间：{now:%Y-%m-%d %H:%M}，成本 {len(costs)} 个货号")
 
@@ -204,9 +214,11 @@ def main() -> None:
                     missing = True
                 else:
                     cost_sum += c * keep
-        profit = (net_cny - cost_sum) if (net_cny is not None and not missing) else None
+        ad_cny = ad_cny_for(p, order_dt.date(), rate)
+        profit = (net_cny - cost_sum - ad_cny) if (net_cny is not None and not missing) else None
         rows.append({"posting": pn, "sign_date": sign_date, "net_cny": net_cny, "cost": cost_sum,
-                     "profit": profit, "reversal": reversal_flag, "full_reversal": full_reversal,
+                     "ad_cny": ad_cny, "profit": profit, "reversal": reversal_flag,
+                     "full_reversal": full_reversal,
                      "partial": partial_refund, "missing": missing, "kept_qty": kept_qty})
 
     normal = [r for r in rows if not r["reversal"]]
@@ -234,6 +246,7 @@ def main() -> None:
         ok = [r for r in items if r["profit"] is not None]
         return {"count": len(items), "net": sum(r["net_cny"] or 0 for r in items),
                 "cost": sum(r["cost"] for r in items if r["profit"] is not None),
+                "ad": sum(r.get("ad_cny") or 0 for r in items if r["profit"] is not None),
                 "profit": sum(r["profit"] for r in ok), "missing": len(items) - len(ok)}
 
     new_agg = agg(new_rows)
@@ -277,7 +290,8 @@ def main() -> None:
         if p_missing:
             est_missing += 1
         else:
-            est_profit += (p_net / rate if rate else 0) - p_cost
+            est_profit += ((p_net / rate if rate else 0) - p_cost
+                           - ad_cny_for(p, order_dt.date(), rate))
     active_cost_ok = len(active) - est_missing
 
     # 新增签收明细（带图片）+ 月度/回款
@@ -364,9 +378,9 @@ def main() -> None:
             else:
                 yest_missing += 1
         elif od.date() == start_today.date():
-            today_profit += (p_net / (rate or 1)) - p_cost
+            today_profit += (p_net / (rate or 1)) - p_cost - ad_cny_for(p, od.date(), rate)
         else:
-            yest_profit += (p_net / (rate or 1)) - p_cost
+            yest_profit += (p_net / (rate or 1)) - p_cost - ad_cny_for(p, od.date(), rate)
 
     # 余额报告只认 1-15 / 16-月末 周期，必须按周期窗口查
     ws_start = today.replace(day=1) if today.day <= 15 else today.replace(day=16)
@@ -422,11 +436,13 @@ def main() -> None:
         except Exception:
             continue
 
+    ad_all = (total.get("ad") or 0) + (cb_agg.get("ad") or 0)
     lines = [f"**📊 Lotmi 利润日报 {now:%Y-%m-%d %H:%M}**", "",
-             f"昨日出单：{yest_cnt} 笔，预估毛利合计 **{yest_profit:,.2f} 元**" +
+             f"昨日出单：{yest_cnt} 笔，预估净利合计 **{yest_profit:,.2f} 元**" +
              (f"（缺成本 {yest_missing} 笔未计入）" if yest_missing else ""),
-             f"今日出单：{today_cnt} 笔，预估毛利合计 **{today_profit:,.2f} 元**" +
+             f"今日出单：{today_cnt} 笔，预估净利合计 **{today_profit:,.2f} 元**" +
              (f"（缺成本 {today_missing} 笔未计入）" if today_missing else ""),
+             (f"累计广告费（已从利润扣除）：{ad_all:,.2f} 元" if ad_all else "广告费：未接入"),
              ""]
     if first_run:
         lines += [f"**首次运行：已记录 {len(sign_dates)} 个签收日、{total['count']} 笔已签收作为基线**", ""]
@@ -453,14 +469,15 @@ def main() -> None:
         if len(new_rows) > 15:
             lines.append(f"   …其余 {len(new_rows) - 15} 笔略")
         if new_agg["count"]:
-            lines += [f"新增净结算：{new_agg['net']:,.2f} 元 · 新增成本：{new_agg['cost']:,.2f} 元",
-                      f"新增毛利：**{new_agg['profit']:,.2f} 元**", ""]
+            lines += [f"新增净结算：{new_agg['net']:,.2f} 元 · 新增成本：{new_agg['cost']:,.2f} 元"
+                      + (f" · 新增广告费：{new_agg['ad']:,.2f} 元" if new_agg.get("ad") else ""),
+                      f"新增净利：**{new_agg['profit']:,.2f} 元**", ""]
     else:
         lines += [f"**{yday:%m-%d} 无新增签收**", ""]
     lines += [
         f"**累计已签收（{sign_range}）：{total['count']} 笔**",
         "",
-        f"累计净利润：**{total['profit']:,.2f} 元**" + (f"（缺成本 {total['missing']} 笔未计入）" if total['missing'] else ""),
+        f"累计净利润（已扣广告）：**{total['profit']:,.2f} 元**" + (f"（缺成本 {total['missing']} 笔未计入）" if total['missing'] else ""),
         f"有成本覆盖：{total['count'] - total['missing']}/{total['count']} 笔",
 
         "",
@@ -471,7 +488,7 @@ def main() -> None:
         f"未签收退货货损：{_rl.get('未签收退货货损', 0):,.2f} 元（{_rl.get('未签收笔数', 0)} 笔，缺成本 {_rl.get('未签收缺成本', 0)} 笔）",
         f"已签收待冲销货损：{_rl.get('已签收待冲销货损', 0):,.2f} 元（{_rl.get('已签收待冲销笔数', 0)} 笔）",
         "",
-        f"**未签收预估净利：{est_profit:,.2f} 元**",
+        f"**未签收预估净利（已扣广告）：{est_profit:,.2f} 元**",
         f"进行中：{len(active)} 笔（有成本 {active_cost_ok} 笔，缺成本 {est_missing} 笔）",
         "",
         f"本月利润：{cur_st['profit']:,.2f} 元（{cur_st['count']} 笔）",
