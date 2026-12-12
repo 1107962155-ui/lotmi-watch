@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -78,6 +79,17 @@ def _creds() -> tuple[str, str]:
 
 
 MAPPING_NAME = "ads_mapping.json"
+CHARGES_NAME = "ads_order_charges.json"
+
+
+def _cache_dir() -> Path:
+    """缓存目录：有 数据源/api 就用它，独立部署（云监听）退回脚本目录。"""
+    api_dir = API
+    try:
+        api_dir.mkdir(parents=True, exist_ok=True)
+        return api_dir
+    except OSError:
+        return BASE
 
 
 class AdContext:
@@ -93,6 +105,8 @@ class AdContext:
         self.campaign_total: dict[str, dict] = {}
         self.day_total: dict[str, dict] = {}
         self.cpa_orders: list[dict] = []
+        self.order_charges: dict[str, dict] = {}
+        self.charges_at: str = ""
         self.meta: dict = {}
         self.notes: list[str] = []
 
@@ -287,6 +301,113 @@ class AdContext:
         self.available = bool(self.sku_day)
         self.notes.append(f"已刷新 {len(rows)} 条日广告（{start}~{today}）")
         return True
+
+    # ---------- 单笔订单精确扣费（广告归因报表） ----------
+    def _perf_token(self) -> str:
+        cid, secret = _creds()
+        if not cid or not secret:
+            return ""
+        import urllib.request
+        payload = json.dumps({"client_id": cid, "client_secret": secret,
+                              "grant_type": "client_credentials"}).encode()
+        req = urllib.request.Request("https://api-performance.ozon.ru/api/client/token",
+                                     data=payload, method="POST")
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode())["access_token"]
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def load_order_charges(self, days: int = 14, ttl_min: int = 60, force: bool = False) -> dict:
+        """拉「按订单广告」报表，得到每笔订单的实际扣费与来源；带 TTL 缓存。"""
+        path = _cache_dir() / CHARGES_NAME
+        if not force and path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self.charges_at = data.get("generated_at", "")
+                self.order_charges = data.get("orders") or {}
+                age = (dt.datetime.now()
+                       - dt.datetime.fromisoformat(self.charges_at)).total_seconds() / 60
+                if age <= ttl_min and int(data.get("days") or 0) >= days:
+                    return self.order_charges
+            except Exception:  # noqa: BLE001
+                pass
+        token = self._perf_token()
+        if not token:
+            return self.order_charges
+        import urllib.request
+        host = "https://api-performance.ozon.ru"
+        today = dt.date.today()
+        start = today - dt.timedelta(days=days)
+        try:
+            req = urllib.request.Request(
+                host + "/api/client/statistic/orders/generate/json",
+                data=json.dumps({"from": f"{start}T00:00:00Z",
+                                 "to": f"{today + dt.timedelta(days=1)}T00:00:00Z"}).encode(),
+                method="POST")
+            req.add_header("Authorization", "Bearer " + token)
+            req.add_header("Content-Type", "application/json")
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                uuid = json.loads(resp.read().decode()).get("UUID")
+            if not uuid:
+                return self.order_charges
+            state = ""
+            for _ in range(40):
+                time.sleep(3)
+                req = urllib.request.Request(host + f"/api/client/statistics/{uuid}")
+                req.add_header("Authorization", "Bearer " + token)
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    info = json.loads(resp.read().decode())
+                state = info.get("state", "")
+                if state in {"OK", "ERROR"}:
+                    break
+            if state != "OK":
+                return self.order_charges
+            req = urllib.request.Request(host + f"/api/client/statistics/report?UUID={uuid}")
+            req.add_header("Authorization", "Bearer " + token)
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                rows = json.loads(resp.read().decode("utf-8-sig", "replace")).get("rows", [])
+        except Exception:  # noqa: BLE001
+            return self.order_charges
+
+        charges: dict[str, dict] = {}
+        for row in rows:
+            no = str(row.get("orderNumber") or "").strip()
+            if not no:
+                continue
+            charges[no] = {"charge": _num(row.get("bidValue")),
+                           "source": row.get("ordersSource") or "",
+                           "sku": str(row.get("sku") or ""),
+                           "date": row.get("date") or ""}
+        self.order_charges = charges
+        self.charges_at = dt.datetime.now().isoformat(timespec="seconds")
+        try:
+            path.write_text(json.dumps({"generated_at": self.charges_at, "days": days,
+                                        "orders": charges}, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+        self.notes.append(f"广告订单扣费缓存已更新：{len(charges)} 笔")
+        return charges
+
+    def lookup_order_charge(self, order_number: str = "", posting_number: str = "") -> dict | None:
+        """按订单号查该笔订单的广告扣费；查不到返回 None（即不在广告归因报表里）。"""
+        cands = [str(order_number or "").strip()]
+        pn = str(posting_number or "").strip()
+        if pn:
+            cands.append(pn.rsplit("-", 1)[0])
+        for c in cands:
+            if c and c in self.order_charges:
+                return self.order_charges[c]
+        return None
+
+    def charges_age_minutes(self) -> float:
+        if not self.charges_at:
+            return 9e9
+        try:
+            return (dt.datetime.now() - dt.datetime.fromisoformat(self.charges_at)).total_seconds() / 60
+        except ValueError:
+            return 9e9
 
     def order_ad_rub(self, offers: list[str], day) -> float:
         """单笔订单的广告费（该货号当日均摊）。多货号订单按货号各算一份。"""
