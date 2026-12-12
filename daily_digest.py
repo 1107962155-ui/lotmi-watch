@@ -118,12 +118,13 @@ def load_costs_any() -> dict:
 
 
 def ad_cny_for(posting: dict, order_date: dt.date, rate) -> float:
-    """该订单当天应付广告费（CNY）；无广告数据时返回 0。"""
+    """该订单当天应付广告费（CNY）；当日未结算时用近 7 天单均；无数据返回 0。"""
     ctx = getattr(cw, "AD_CTX", None)
     if ctx is None or not rate:
         return 0.0
     offers = [pr.get("offer_id") or "" for pr in posting.get("products") or []]
-    return ctx.order_ad_rub(offers, order_date) / rate
+    ad_rub, _est = ctx.ad_fee_for_order(offers, order_date, 7)
+    return ad_rub / rate
 
 
 def main() -> None:
