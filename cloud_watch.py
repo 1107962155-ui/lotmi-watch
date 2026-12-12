@@ -71,7 +71,9 @@ def init_ads() -> None:
             ctx.load_order_charges(30, 60)
         AD_CTX = ctx if ctx.available else None
         if AD_CTX:
-            print(f"广告费已接入：{len(AD_CTX.sku_day)} 个(货号,日期) 桶")
+            print(f"广告费已接入：{len(AD_CTX.sku_day)} 个(货号,日期) 桶｜"
+                  f"广告订单扣费缓存 {len(AD_CTX.order_charges)} 笔"
+                  f"（{AD_CTX.charges_age_minutes():.0f} 分钟前）")
         else:
             print("广告费未接入：无映射快照/凭据，利润不含广告")
     except Exception as exc:  # noqa: BLE001
