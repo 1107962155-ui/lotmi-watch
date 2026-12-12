@@ -220,7 +220,9 @@ def main() -> None:
         rows.append({"posting": pn, "sign_date": sign_date, "net_cny": net_cny, "cost": cost_sum,
                      "ad_cny": ad_cny, "profit": profit, "reversal": reversal_flag,
                      "full_reversal": full_reversal,
-                     "partial": partial_refund, "missing": missing, "kept_qty": kept_qty})
+                     "partial": partial_refund, "missing": missing, "kept_qty": kept_qty,
+                     "items": [{"offer": pr.get("offer_id") or "", "sku": str(pr.get("sku"))}
+                               for pr in p.get("products") or []]})
 
     normal = [r for r in rows if not r["reversal"]]
     cb = [r for r in rows if r["reversal"]]
@@ -388,6 +390,7 @@ def main() -> None:
     prev_end = ws_start - dt.timedelta(days=1)
     prev_start = prev_end.replace(day=1) if prev_end.day <= 15 else prev_end.replace(day=16)
     closing_rub, pays = 0.0, []
+    bal = {}
     for dfrom, dto in ((ws_start, today), (prev_start, prev_end)):
         try:
             bals = cw.api_post("/v1/finance/balance", {
@@ -397,13 +400,35 @@ def main() -> None:
             pays = [abs(float(x.get("value") or 0)) for x in (bt.get("payments") or [])
                     if float(x.get("value") or 0) != 0]
             if closing_rub or pays:
+                bal = bals
                 break
         except Exception:
             continue
+
+    def _v(obj) -> float:
+        return float((obj or {}).get("value") or 0)
+
+    _bt = bal.get("total") or {}
+    opening_rub = _v(_bt.get("opening_balance"))
+    accrued_rub = _v(_bt.get("accrued"))
+    paid_rub = sum(_v(x) for x in (_bt.get("payments") or []))
+    _cf = bal.get("cashflows") or {}
+    sales_rub = _v((_cf.get("sales") or {}).get("amount"))
+    sales_fee_rub = _v((_cf.get("sales") or {}).get("fee"))
+    returns_rub = _v((_cf.get("returns") or {}).get("amount"))
+    _svc = {s.get("name"): _v(s.get("amount")) for s in (_cf.get("services") or [])}
+    ad_cpo_rub = _svc.get("promotion_with_cost_per_order", 0.0)
+    ad_other_rub = sum(v for k, v in _svc.items()
+                       if ("promotion" in str(k) or "advert" in str(k))
+                       and k != "promotion_with_cost_per_order")
+
     last_pay = max(pays) if pays else 0.0
     fx = rate_for(today)
     closing_cny = closing_rub / fx if fx else 0
     last_pay_cny = last_pay / fx if fx else 0
+    opening_cny = opening_rub / fx if fx else 0
+    accrued_cny = accrued_rub / fx if fx else 0
+    paid_cny = paid_rub / fx if fx else 0
     reach = closing_cny >= 6500
     # 新增签收固定按“前一天”统计
     yday = now.date() - dt.timedelta(days=1)
@@ -495,8 +520,15 @@ def main() -> None:
         f"本月利润：{cur_st['profit']:,.2f} 元（{cur_st['count']} 笔）",
         f"上月利润：{prev_st['profit']:,.2f} 元（{prev_st['count']} 笔）",
         "",
-        f"平台待结余额：{closing_rub:,.2f} RUB ≈ **{closing_cny:,.2f} 元**",
-        f"打款门槛 6,500 元：{'✅ 已达标，等平台打款' if reach else '❌ 未达标，继续累计'}",
+        f"平台余额：期初 {opening_rub:,.0f}｜本期应计 {accrued_rub:+,.0f}｜本期打款 {paid_rub:+,.0f}"
+        f"｜期末 **{closing_rub:,.0f} RUB ≈ {closing_cny:,.0f} 元**",
+        f"本期流水：销售额 {sales_rub:,.0f}｜平台佣金 {sales_fee_rub:,.0f}｜退货 {returns_rub:,.0f}"
+        f"｜按订单广告佣金 {ad_cpo_rub:,.0f}"
+        + (f"｜其他广告 {ad_other_rub:,.0f}" if ad_other_rub else ""),
+        *(("（期末为负＝本期的广告佣金/退款先扣款，对应销售收入要等签收后才结算，属时间差，不是欠款）",)
+          if closing_rub < 0 else ()),
+        f"打款门槛 6,500 元：{'✅ 已达标，等平台打款' if reach else '❌ 未达标，继续累计'}"
+        + ("（余额为负时需先由后续销售补平）" if closing_rub < 0 else ""),
         f"上次实际打款：{last_pay:,.2f} RUB ≈ {last_pay_cny:,.2f} 元",
         "",
         "口径：签收日期=应计日期；全量重算、按货件编号去重，不重复统计。",
