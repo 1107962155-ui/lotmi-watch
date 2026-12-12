@@ -6,9 +6,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: lotmi-daily
-  cancel-in-progress: false
 
 jobs:
   digest:
