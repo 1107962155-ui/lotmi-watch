@@ -1,8 +1,8 @@
 {
- "date": "2026-12-11",
+ "date": "2026-12-12",
  "first_run": false,
  "new_dates": [
-  "2026-12-10"
+  "2026-12-11"
  ],
  "new": {
   "count": 0,
@@ -26,8 +26,8 @@
   "missing": 0
  },
  "partial_refund": 1,
- "pending_est_profit": 21729.51,
- "pending": 246,
+ "pending_est_profit": 22102.15,
+ "pending": 250,
  "pending_missing_cost": 1,
  "cost_skus": 100
 }
