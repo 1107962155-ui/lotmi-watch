@@ -184,6 +184,8 @@ def advise(data: dict) -> dict:
 
     active = [s for s in stats.values() if s["d7"]["spend"] > 0 or s["d1"]["spend"] > 0]
     total_d1 = sum(s["d1"]["spend"] for s in stats.values())
+    total_d1_orders = sum(s["d1"]["orders"] for s in stats.values())
+    total_d1_rev = sum(s["d1"]["revenue"] for s in stats.values())
     total_d7 = sum(s["d7"]["spend"] for s in stats.values())
     rev_d7 = sum(s["d7"]["revenue"] for s in stats.values())
     cpc_orders_7 = [s for s in stats.values() if s["payment"] == "CPC" and s["d7"]["orders"] > 0]
@@ -202,15 +204,20 @@ def advise(data: dict) -> dict:
         per_order = (w7["spend"] / w7["orders"]) if w7["orders"] > 0 else None
         base = {"id": s["id"], "title": s["title"], "payment": PAY_CN.get(s["payment"], s["payment"]),
                 "spend7": round(w7["spend"], 2), "acos7": a7, "orders7": int(w7["orders"]),
-                "cpo": round(per_order, 2) if per_order else None}
+                "cpo": round(per_order, 2) if per_order else None,
+                "cpc": round(w7["spend"] / w7["clicks"], 2) if w7["clicks"] else None}
 
         # CPA 渠道：单均成本远高于 CPC → 压缩
         if s["payment"] == "CPO" and per_order and cpc_per_order \
                 and per_order > cpc_per_order * C["cpo_vs_cpc_max_ratio"]:
-            actions.append({**base, "level": "high", "type": "压缩",
+            actions.append({**base, "level": "high", "type": "关掉",
                             "why": f"CPA 单均 {per_order:,.0f} RUB，是 CPC 单均 {cpc_per_order:,.0f} RUB 的 "
                                    f"{per_order / cpc_per_order:.1f} 倍",
-                            "do": "暂停 7 天做对照测试；若订单掉幅 <15% 就永久关，只留点击广告"})
+                            "plain": f"它每天约花 {w7['spend'] / 7:,.0f} 卢布，每单成本 {per_order:,.0f} 卢布；"
+                                     f"点击广告每单只要 {cpc_per_order:,.0f} 卢布，贵 {per_order / cpc_per_order:.0f} 倍。",
+                            "do": "暂停 7 天做对照测试；若订单掉幅 <15% 就永久关，只留点击广告",
+                            "do_plain": "在广告后台暂停这个活动，先停 7 天；\n"
+                                        "　订单掉不到 15% → 永久关掉；掉很多 → 再开回来。"})
             continue
 
         if a7 is None:
@@ -218,32 +225,52 @@ def advise(data: dict) -> dict:
                 if s["raw_state"] != "CAMPAIGN_STATE_ARCHIVED":
                     actions.append({**base, "level": "low", "type": "归档",
                                     "why": "近 7 天零曝光零花费",
-                                    "do": "检查出价/审核状态；确认不投就归档，减少误操作"})
+                                    "plain": "近 7 天一次曝光都没有、一分钱没花。",
+                                    "do": "检查出价/审核状态；确认不投就归档，减少误操作",
+                                    "do_plain": "不打算投就归档；想投就先提高出价看能不能跑起来。"})
             continue
 
         if a7 > C["break_even_acos"] and w7["spend"] >= C["min_spend_to_judge"]:
-            actions.append({**base, "level": "high", "type": "关停",
+            actions.append({**base, "level": "high", "type": "暂停",
                             "why": f"7 日 ACOS {a7 * 100:.1f}% 已超盈亏平衡 {C['break_even_acos'] * 100:.0f}%",
-                            "do": "立即暂停，排查落地价/主图/关键词后再开"})
+                            "plain": f"广告费占了销售额的 {a7 * 100:.0f}%，已经超过你的盈亏线"
+                                     f"（{C['break_even_acos'] * 100:.0f}%），越投越亏。",
+                            "do": "立即暂停，排查落地价/主图/关键词后再开",
+                            "do_plain": "先暂停，别再加钱；回头检查价格和主图，改好再开。"})
         elif (a3 or a7) > C["break_even_acos"] * 0.75 and w7["spend"] >= C["min_spend_to_judge"]:
-            actions.append({**base, "level": "mid", "type": "降价",
+            actions.append({**base, "level": "mid", "type": "降出价",
                             "why": f"3 日 ACOS {(a3 or a7) * 100:.1f}% 接近平衡线",
-                            "do": "出价下调 15%，观察 3 天；同时核对转化率"})
+                            "plain": f"广告费占销售额 {(a3 or a7) * 100:.0f}%，正在靠近盈亏线，再涨就亏。",
+                            "do": "出价下调 15%，观察 3 天；同时核对转化率",
+                            "do_plain": "把出价下调 15%，跑 3 天看订单掉不掉。"})
         elif a7 <= C["good_acos"] and w7["spend"] > 0:
-            actions.append({**base, "level": "high", "type": "加投",
+            per_day = w7["spend"] / 7
+            cpc_now = base.get("cpc")
+            actions.append({**base, "level": "high", "type": "加钱",
                             "why": f"7 日 ACOS 仅 {a7 * 100:.2f}%，远低于平衡线，钱没花够",
-                            "do": "日预算 +100%，出价 +15%；3 天后看 ACOS 是否仍 <15%"})
+                            "plain": f"7 天花 {w7['spend']:,.0f} 卢布带来 {int(w7['orders'])} 单，"
+                                     f"广告费只占销售额 {a7 * 100:.1f}%——钱根本没花够。",
+                            "do": "日预算 +100%，出价 +15%；3 天后看 ACOS 是否仍 <15%",
+                            "do_plain": (f"出价 +15%" +
+                                         (f"（现在平均 {cpc_now:.2f} 卢布/点击）" if cpc_now else "") +
+                                         "，再复制一个活动投「搜索+类目」；"
+                                         "3 天后看广告费占比有没有超过 15%。")})
         else:
-            watch.append(f"{s['title'][:18]}：ACOS {a7 * 100:.1f}%（{w7['spend']:,.0f} RUB / "
-                         f"{int(w7['orders'])} 单）")
+            watch.append(f"{s['title'][:18]}：广告费占销售额 {a7 * 100:.1f}%"
+                         f"（{w7['spend']:,.0f} 卢布 / {int(w7['orders'])} 单）")
 
         ctr = (w7["clicks"] / w7["views"]) if w7["views"] > 0 else None
         if s["payment"] == "CPC" and ctr is not None and ctr < C["ctr_floor"] and w7["views"] > 500:
             actions.append({**base, "level": "mid", "type": "换素材",
                             "why": f"7 日 CTR {ctr * 100:.1f}% 低于 {C['ctr_floor'] * 100:.0f}% 底线",
-                            "do": "换主图/标题前 2 张，别先加价"})
+                            "plain": f"有 {w7['views']:,.0f} 次曝光，但点击率只有 {ctr * 100:.1f}%——"
+                                     f"是主图/标题的问题，不是出价问题。",
+                            "do": "换主图/标题前 2 张，别先加价",
+                            "do_plain": "换主图前两张 + 标题前 40 字，先别加价。"})
 
-    actions.sort(key=lambda a: {"high": 0, "mid": 1, "low": 2}[a["level"]])
+    type_rank = {"关掉": 0, "暂停": 1, "降出价": 2, "换素材": 3, "加钱": 4, "归档": 5}
+    actions.sort(key=lambda a: ({"high": 0, "mid": 1, "low": 2}[a["level"]],
+                                type_rank.get(a["type"], 9)))
 
     day_total = data.get("day_total") or {}
     dstr = lambda off: str(today - dt.timedelta(days=off))  # noqa: E731
@@ -258,54 +285,62 @@ def advise(data: dict) -> dict:
                   f"已超日预算上限 {C['daily_budget_cap']:,.0f} RUB"
 
     return {"actions": actions, "watch": watch, "anomaly": anomaly,
-            "total_d1": total_d1, "total_d7": total_d7,
+            "total_d1": total_d1, "total_d1_orders": total_d1_orders,
+            "total_d1_rev": total_d1_rev,
+            "total_d7": total_d7,
             "acos7": (total_d7 / rev_d7) if rev_d7 else None,
-            "cpc_per_order": cpc_per_order}
+            "cpc_per_order": cpc_per_order,
+            "cpo_per_order": next((s["d7"]["spend"] / s["d7"]["orders"]
+                                   for s in stats.values()
+                                   if s["payment"] == "CPO" and s["d7"]["orders"] > 0), None)}
+
+
+def _campaign_label(a: dict) -> str:
+    """把活动名翻成看得懂的说法。"""
+    pay = str(a.get("payment") or "")
+    if pay.startswith("CPA") or pay.startswith("CPO"):
+        return "按订单广告（12% 佣金）"
+    t = a.get("title") or ""
+    for kw in ("积木", "磁条", "磁力"):
+        if kw in t:
+            return f"{kw} · 点击广告"
+    return "点击广告" if pay.startswith("CPC") else (t[:10] or "广告活动")
 
 
 def build_message(data: dict, adv: dict) -> tuple[str, str]:
     today = data["today"]
-    lines = [f"**📈 Ozon 广告日报 {today:%m-%d}**", "",
-             f"昨日花费 **{adv['total_d1']:,.0f} RUB**｜7 日 {adv['total_d7']:,.0f} RUB"
-             + (f"｜7 日 ACOS **{adv['acos7'] * 100:.1f}%**" if adv["acos7"] else ""),
-             ""]
-    if adv["anomaly"]:
-        lines += [f"⚠️ **花费异常**：{adv['anomaly']}", ""]
+    yday = today - dt.timedelta(days=1)
+    lines = [f"**📈 广告日报 {today:%m-%d}**", ""]
 
-    if adv["actions"]:
-        lines.append("**今日动作（按优先级）**")
-        icon = {"high": "🔴", "mid": "🟡", "low": "⚪"}
-        for i, a in enumerate(adv["actions"][:8], start=1):
-            a_s = f"{a['acos7'] * 100:.1f}%" if a.get("acos7") else "无成交"
-            lines += [f"{icon[a['level']]} {i}. **{a['type']}**｜{a['title'][:20]}",
-                      f"   · {a['why']}",
-                      f"   · 做法：{a['do']}"]
+    spend = adv["total_d1"]
+    orders = adv.get("total_d1_orders") or 0
+    rev = adv.get("total_d1_rev") or 0
+    share = (spend / rev * 100) if rev else None
+    summary = f"昨天（{yday:%m-%d}）花了 **{spend:,.0f} 卢布**，带来 {orders:.0f} 单"
+    if share is not None:
+        summary += f"，广告费占销售额 {share:.0f}%"
+    lines.append(summary)
+
+    if adv["anomaly"]:
+        lines += ["", f"⚠️ 花费异常：{adv['anomaly']}"]
+
+    acts = adv["actions"][:3]
+    if not acts:
+        lines += ["", "**今天不用动。** 各活动都在安全线内。"]
     else:
-        lines.append("**今日无需调整**：各活动指标都在阈值内。")
+        lines += ["", f"**今天做这 {len(acts)} 件事：**"]
+        icons = ["1️⃣", "2️⃣", "3️⃣"]
+        for i, a in enumerate(acts):
+            lines += ["", f"{icons[i]} **{a['type']}「{_campaign_label(a)}」**",
+                      f"　{a.get('plain') or a.get('why', '')}",
+                      f"　→ {a.get('do_plain') or a.get('do', '')}"]
 
     if adv["watch"]:
-        lines += ["", "**观察区**"] + [f"· {w}" for w in adv["watch"][:6]]
+        lines += ["", "**先观察，不动：**"] + [f"· {w}" for w in adv["watch"][:3]]
 
-    # 各活动 7 日表现
-    perf_rows = []
-    for s in sorted(data["stats"].values(), key=lambda x: -x["d7"]["spend"]):
-        w = s["d7"]
-        if w["spend"] <= 0:
-            continue
-        a = (w["spend"] / w["revenue"] * 100) if w["revenue"] > 0 else None
-        per = (w["spend"] / w["orders"]) if w["orders"] > 0 else None
-        perf_rows.append(
-            f"· {s['title'][:16]}｜{w['spend']:,.0f} RUB｜"
-            f"{'ACOS %.1f%%' % a if a is not None else '无成交'}"
-            f"｜{int(w['orders'])} 单" + (f"｜单均 {per:,.0f}" if per else ""))
-    if perf_rows:
-        lines += ["", "**7 日表现**"] + perf_rows
-
-    lines += ["", "**阈值**：盈亏平衡 ACOS "
-              f"{CONFIG['break_even_acos'] * 100:.0f}%，优质 <{CONFIG['good_acos'] * 100:.0f}%；"
-              f"单笔广告费上限约 1,381 RUB",
-              "", "口径：广告费=Performance API 实际扣费；只读建议，不会自动改后台。"]
-    return f"Ozon 广告日报 {today:%m-%d}", "\n".join(lines)
+    lines += ["", "改完明天我再看数据。想调松/调紧规则直接说。",
+              "（改动位置：Ozon 卖家后台 → Реклама / 推广）"]
+    return f"广告日报 {today:%m-%d}", "\n".join(lines)
 
 
 def main() -> None:
