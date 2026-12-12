@@ -151,7 +151,7 @@ def _local_online() -> bool:
         ts = json.loads(content).get("ts") or 0
         return (time.time() - float(ts)) < 900
     except Exception:
-        return False
+        return True  # 读不到心跳时宁可跳过，避免重复推送
 
 
 def fetch_delivered() -> list[dict]:
