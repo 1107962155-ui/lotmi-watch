@@ -27,6 +27,8 @@ jobs:
           LOTMI_API_KEY: ${{ secrets.LOTMI_API_KEY }}
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           COSTS_JSON: ${{ secrets.COSTS_JSON }}
+          PERF_CLIENT_ID: ${{ secrets.PERF_CLIENT_ID }}
+          PERF_CLIENT_SECRET: ${{ secrets.PERF_CLIENT_SECRET }}
         run: python cloud_watch.py
 
       - name: Save state (and weekly heartbeat)
