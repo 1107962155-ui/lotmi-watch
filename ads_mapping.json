@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-14T04:05:49",
+ "generated_at": "2026-12-14T16:02:25",
  "note": "由 refresh_ads_mapping.py 自动重建（活动→SKU 占比 + SKU→货号）",
  "period": "2026-10-15 ~ 2026-12-14",
  "sku_offer": {
