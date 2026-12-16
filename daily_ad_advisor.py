@@ -35,6 +35,9 @@ CONFIG = {
     "ctr_floor": 0.03,             # CPC 活动 CTR 低于 3% → 换素材
     "zero_days_to_archive": 7,     # 连续 7 天零花费零曝光 → 建议归档
     "daily_budget_cap": 6000.0,    # 全店广告日预算上限（RUB）
+    "min_spend_to_scale": 150.0,   # 7 天花费低于此值 → 先判断为"跑不动"，不按 ACOS 建议加钱
+    "min_cpc_spend_benchmark": 150.0,  # CPC 7 天花费低于此值 → 单均成本不可信，用历史参考值
+    "cpc_reference_per_order": 41.0,   # CPC 历史单均成本参考（RUB/单）
 }
 
 STATE_CN = {
@@ -193,7 +196,11 @@ def advise(data: dict) -> dict:
     if cpc_orders_7:
         sp = sum(s["d7"]["spend"] for s in cpc_orders_7)
         od = sum(s["d7"]["orders"] for s in cpc_orders_7)
-        cpc_per_order = sp / od if od else None
+        # 花费太小（活动停跑只剩归因订单）时单均成本不可信，改用历史参考值
+        if od and sp >= C["min_cpc_spend_benchmark"]:
+            cpc_per_order = sp / od
+    bench = cpc_per_order if cpc_per_order else C["cpc_reference_per_order"]
+    bench_note = "近 7 天 CPC 实际" if cpc_per_order else "历史 CPC 参考"
 
     def acos(w: dict) -> float | None:
         return (w["spend"] / w["revenue"]) if w["revenue"] > 0 else None
@@ -208,16 +215,28 @@ def advise(data: dict) -> dict:
                 "cpc": round(w7["spend"] / w7["clicks"], 2) if w7["clicks"] else None}
 
         # CPA 渠道：单均成本远高于 CPC → 压缩
-        if s["payment"] == "CPO" and per_order and cpc_per_order \
-                and per_order > cpc_per_order * C["cpo_vs_cpc_max_ratio"]:
+        if s["payment"] == "CPO" and per_order and per_order > bench * C["cpo_vs_cpc_max_ratio"]:
             actions.append({**base, "level": "high", "type": "关掉",
-                            "why": f"CPA 单均 {per_order:,.0f} RUB，是 CPC 单均 {cpc_per_order:,.0f} RUB 的 "
-                                   f"{per_order / cpc_per_order:.1f} 倍",
+                            "why": f"CPA 单均 {per_order:,.0f} RUB，是 CPC 单均 {bench:,.0f} RUB 的 "
+                                   f"{per_order / bench:.1f} 倍（{bench_note}）",
                             "plain": f"它每天约花 {w7['spend'] / 7:,.0f} 卢布，每单成本 {per_order:,.0f} 卢布；"
-                                     f"点击广告每单只要 {cpc_per_order:,.0f} 卢布，贵 {per_order / cpc_per_order:.0f} 倍。",
+                                     f"点击广告每单只要 {bench:,.0f} 卢布，贵 {per_order / bench:.0f} 倍。",
                             "do": "暂停 7 天做对照测试；若订单掉幅 <15% 就永久关，只留点击广告",
                             "do_plain": "在广告后台暂停这个活动，先停 7 天；\n"
                                         "　订单掉不到 15% → 永久关掉；掉很多 → 再开回来。"})
+            continue
+
+        # 活动开着但几乎不花钱/没曝光 → 先让它跑起来，别按 ACOS 建议加钱
+        if s["raw_state"] == "CAMPAIGN_STATE_RUNNING" and w7["spend"] < C["min_spend_to_scale"] \
+                and w7["views"] > 0:
+            actions.append({**base, "level": "high", "type": "跑不动",
+                            "why": f"7 日仅花 {w7['spend']:.0f} RUB、曝光 {w7['views']:.0f}、"
+                                   f"点击 {w7['clicks']:.0f}，活动在跑但基本没花钱",
+                            "plain": f"活动是开着的，但 7 天只花了 {w7['spend']:,.0f} 卢布、"
+                                     f"曝光 {w7['views']:,.0f} 次、点击 {w7['clicks']:,.0f} 次——没跑起来。",
+                            "do": "检查 SKU 是否还在活动里；出价 +30%；再复制一个活动投「搜索+类目」",
+                            "do_plain": "1) 看活动里积木还在不在；2) 出价 +30%；"
+                                        "3) 复制一个活动投「搜索+类目」。"})
             continue
 
         if a7 is None:
@@ -243,7 +262,8 @@ def advise(data: dict) -> dict:
                             "plain": f"广告费占销售额 {(a3 or a7) * 100:.0f}%，正在靠近盈亏线，再涨就亏。",
                             "do": "出价下调 15%，观察 3 天；同时核对转化率",
                             "do_plain": "把出价下调 15%，跑 3 天看订单掉不掉。"})
-        elif a7 <= C["good_acos"] and w7["spend"] > 0:
+        elif a7 <= C["good_acos"] and w7["spend"] >= C["min_spend_to_scale"] \
+                and s["raw_state"] == "CAMPAIGN_STATE_RUNNING":
             per_day = w7["spend"] / 7
             cpc_now = base.get("cpc")
             actions.append({**base, "level": "high", "type": "加钱",
@@ -268,7 +288,7 @@ def advise(data: dict) -> dict:
                             "do": "换主图/标题前 2 张，别先加价",
                             "do_plain": "换主图前两张 + 标题前 40 字，先别加价。"})
 
-    type_rank = {"关掉": 0, "暂停": 1, "降出价": 2, "换素材": 3, "加钱": 4, "归档": 5}
+    type_rank = {"关掉": 0, "暂停": 1, "跑不动": 2, "降出价": 3, "换素材": 4, "加钱": 5, "归档": 6}
     actions.sort(key=lambda a: ({"high": 0, "mid": 1, "low": 2}[a["level"]],
                                 type_rank.get(a["type"], 9)))
 
