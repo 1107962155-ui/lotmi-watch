@@ -8,16 +8,16 @@
   "count": 5,
   "net": 639.9244517663847,
   "cost": 410.0,
-  "ad": 39.115216604761265,
-  "profit": 190.80923516162335,
+  "ad": 41.258442368361635,
+  "profit": 188.66600939802296,
   "missing": 0
  },
  "total": {
-  "count": 250,
-  "net": 32282.353329438207,
-  "cost": 23779.4,
-  "ad": 741.398735776764,
-  "profit": 7761.554593661452,
+  "count": 251,
+  "net": 32419.072812057446,
+  "cost": 23849.4,
+  "ad": 782.0219256640491,
+  "profit": 7787.650886393404,
   "missing": 0
  },
  "chargeback": {
@@ -29,8 +29,8 @@
   "missing": 0
  },
  "partial_refund": 1,
- "pending_est_profit": 16194.4,
- "pending": 273,
+ "pending_est_profit": 16095.34,
+ "pending": 274,
  "pending_missing_cost": 2,
  "cost_skus": 101
 }
