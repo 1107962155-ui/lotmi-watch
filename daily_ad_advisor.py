@@ -38,6 +38,7 @@ CONFIG = {
     "min_spend_to_scale": 150.0,   # 7 天花费低于此值 → 先判断为"跑不动"，不按 ACOS 建议加钱
     "min_cpc_spend_benchmark": 150.0,  # CPC 7 天花费低于此值 → 单均成本不可信，用历史参考值
     "cpc_reference_per_order": 41.0,   # CPC 历史单均成本参考（RUB/单）
+    "closed_by_user": ["34716745"],     # 用户已手动关闭的活动 → 不再重复建议"关掉"，仍花钱时改为报警
 }
 
 STATE_CN = {
@@ -191,6 +192,11 @@ def analyze(perf: Perf) -> dict:
             "drr": num(p.get("drr")) / 100 if p.get("drr") is not None else None,
             "placement": "、".join(meta.get("placement") or []),
             "bids": bids.get(cid, []),
+            "last_spend_day": (max(d for d, c in by_camp.get(cid, {}).items() if c["spend"] > 0)
+                               if any(c["spend"] > 0 for c in by_camp.get(cid, {}).values()) else None),
+            "last_spend_amount": (by_camp.get(cid, {}).get(
+                max(d for d, c in by_camp.get(cid, {}).items() if c["spend"] > 0), {}).get("spend", 0.0)
+                if any(c["spend"] > 0 for c in by_camp.get(cid, {}).values()) else 0.0),
         }
     latest_day = max(by_day) if by_day else None
     return {"today": today, "stats": stats, "day_total": dict(day_total),
@@ -211,8 +217,21 @@ def advise(data: dict) -> dict:
     total_d1_rev = ref["revenue"]
     total_d7 = sum(s["d7"]["spend"] for s in stats.values())
     rev_d7 = sum(s["d7"]["revenue"] for s in stats.values())
+    # "运行中"不等于还在花钱：以最近 2 个数据日是否仍有花费为准
+    ref_date = dt.date.fromisoformat(ref_day)
+    recent_cut = str(ref_date - dt.timedelta(days=1))
     running = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_RUNNING"]
-    active = [s for s in running if s["d7"]["spend"] > 0 or s["d1"]["spend"] > 0]
+
+    def _recently_spending(s: dict) -> bool:
+        ls = s.get("last_spend_day")
+        return bool(ls) and ls >= recent_cut
+
+    active = [s for s in running if _recently_spending(s)]
+    quiet = [s for s in running if not _recently_spending(s)]
+    quiet_ids = [s["id"] for s in quiet]
+    quiet_note = [f"{_campaign_label({'payment': s['payment'], 'title': s['title']})}(#{s['id']})："
+                  f"最近数据日 {ref_day[5:]} 没有花费（最后花费 {s.get('last_spend_day') or '无'}）"
+                  for s in quiet]
     paused = []
     for s in stats.values():
         if s["raw_state"] == "CAMPAIGN_STATE_INACTIVE" and s["d7"]["spend"] > 0:
@@ -240,6 +259,17 @@ def advise(data: dict) -> dict:
                 "spend7": round(w7["spend"], 2), "acos7": a7, "orders7": int(w7["orders"]),
                 "cpo": round(per_order, 2) if per_order else None,
                 "cpc": round(w7["spend"] / w7["clicks"], 2) if w7["clicks"] else None}
+
+        # 用户说已手动关闭的活动：不再重复建议"关掉"；如果最新数据日仍在花钱则报警
+        if str(s["id"]) in set(map(str, C.get("closed_by_user") or [])):
+            label = _campaign_label({"payment": s["payment"], "title": s["title"]})
+            last = s.get("last_spend_day") or "无"
+            if last == ref_day:
+                watch.append(f"⚠️ {label}(#{s['id']})：你说已关，但最新数据日 {last[5:]} 还有花费 "
+                             f"{s.get('last_spend_amount', 0):,.0f} 卢布——可能关闭未生效或数据滞后")
+            else:
+                watch.append(f"{label}(#{s['id']})：已按你说明视为关闭（最后花费日 {last}）")
+            continue
 
         # CPA 渠道：单均成本远高于 CPC → 压缩
         if s["payment"] == "CPO" and per_order and per_order > bench * C["cpo_vs_cpc_max_ratio"]:
@@ -343,6 +373,7 @@ def advise(data: dict) -> dict:
 
     return {"actions": actions, "watch": watch, "anomaly": anomaly,
             "paused": paused, "ref_day": ref_day,
+            "quiet_ids": quiet_ids, "quiet_note": quiet_note,
             "total_d1": total_d1, "total_d1_orders": total_d1_orders,
             "total_d1_rev": total_d1_rev,
             "total_d7": total_d7,
@@ -390,6 +421,7 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
     running = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_RUNNING"]
     inactive = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_INACTIVE"]
     lines += ["", "**后台状态（刚同步）**"]
+    quiet_ids = set(adv.get("quiet_ids") or [])
     if running:
         for s in running:
             bid_txt = ""
@@ -398,7 +430,12 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
                 if bids:
                     bid_txt = "，出价 0（未投放）" if all(b <= 0 for b in bids) else \
                               f"，出价 {min(bids):g}~{max(bids):g}"
-            lines.append(f"· 运行中：{_campaign_label(s)}（#{s['id']}）{bid_txt}")
+            if s["id"] in quiet_ids:
+                lines.append(f"· 已无花费：{_campaign_label(s)}（#{s['id']}）{bid_txt}")
+            else:
+                closed_note = ("（你说已关，接口仍显示运行中，可能延迟）"
+                               if str(s["id"]) in set(map(str, CONFIG.get("closed_by_user") or [])) else "")
+                lines.append(f"· 运行中：{_campaign_label(s)}（#{s['id']}）{bid_txt}{closed_note}")
     else:
         lines.append("· **没有正在投放的广告**")
     if inactive:
