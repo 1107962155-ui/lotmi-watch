@@ -13,11 +13,11 @@
   "missing": 0
  },
  "total": {
-  "count": 253,
-  "net": 32568.72166973535,
-  "cost": 23932.4,
-  "ad": 782.0219256640491,
-  "profit": 7854.299744071307,
+  "count": 254,
+  "net": 32707.16945557473,
+  "cost": 24027.4,
+  "ad": 854.2758782944079,
+  "profit": 7825.493577280329,
   "missing": 0
  },
  "chargeback": {
@@ -29,8 +29,8 @@
   "missing": 0
  },
  "partial_refund": 1,
- "pending_est_profit": 16167.27,
- "pending": 278,
+ "pending_est_profit": 16071.13,
+ "pending": 277,
  "pending_missing_cost": 2,
  "cost_skus": 101
 }
