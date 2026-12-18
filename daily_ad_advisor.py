@@ -154,11 +154,27 @@ def analyze(perf: Perf) -> dict:
             agg["days"] += 1
         return agg
 
-    # 全店每日花费（用于异常检测）
+    # 全店每日花费/订单/销售额（用于异常检测和"最新数据日"汇总）
     day_total: dict[str, float] = defaultdict(float)
+    by_day: dict[str, dict] = defaultdict(lambda: {"spend": 0.0, "orders": 0.0, "revenue": 0.0})
     for cid, days in by_camp.items():
         for d, cell in days.items():
             day_total[d] += cell["spend"]
+            by_day[d]["spend"] += cell["spend"]
+            by_day[d]["orders"] += cell["orders"]
+            by_day[d]["revenue"] += cell["revenue"]
+
+    # 运行中的 CPC 活动：查商品出价（出价=0 是"跑不动"的常见原因）
+    bids: dict[str, list[float]] = {}
+    for cid, meta in camp_meta.items():
+        if meta.get("PaymentType") == "CPC" and meta.get("state") == "CAMPAIGN_STATE_RUNNING":
+            try:
+                resp = perf.get(f"/api/client/campaign/{cid}/v2/products") or {}
+                vals = [num(p.get("bid")) for p in (resp.get("products") or [])]
+                if vals:
+                    bids[cid] = vals
+            except Exception:  # noqa: BLE001
+                pass
 
     stats = {}
     for cid, meta in camp_meta.items():
@@ -174,8 +190,11 @@ def analyze(perf: Perf) -> dict:
             "d1": w1, "d3": w3, "d7": w7,
             "drr": num(p.get("drr")) / 100 if p.get("drr") is not None else None,
             "placement": "、".join(meta.get("placement") or []),
+            "bids": bids.get(cid, []),
         }
-    return {"today": today, "stats": stats, "day_total": dict(day_total)}
+    latest_day = max(by_day) if by_day else None
+    return {"today": today, "stats": stats, "day_total": dict(day_total),
+            "by_day": {k: dict(v) for k, v in by_day.items()}, "latest_day": latest_day}
 
 
 def advise(data: dict) -> dict:
@@ -185,12 +204,20 @@ def advise(data: dict) -> dict:
     actions: list[dict] = []
     watch: list[str] = []
 
-    active = [s for s in stats.values() if s["d7"]["spend"] > 0 or s["d1"]["spend"] > 0]
-    total_d1 = sum(s["d1"]["spend"] for s in stats.values())
-    total_d1_orders = sum(s["d1"]["orders"] for s in stats.values())
-    total_d1_rev = sum(s["d1"]["revenue"] for s in stats.values())
+    ref_day = data.get("latest_day") or str(today - dt.timedelta(days=1))
+    ref = (data.get("by_day") or {}).get(ref_day) or {"spend": 0.0, "orders": 0.0, "revenue": 0.0}
+    total_d1 = ref["spend"]
+    total_d1_orders = ref["orders"]
+    total_d1_rev = ref["revenue"]
     total_d7 = sum(s["d7"]["spend"] for s in stats.values())
     rev_d7 = sum(s["d7"]["revenue"] for s in stats.values())
+    running = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_RUNNING"]
+    active = [s for s in running if s["d7"]["spend"] > 0 or s["d1"]["spend"] > 0]
+    paused = []
+    for s in stats.values():
+        if s["raw_state"] == "CAMPAIGN_STATE_INACTIVE" and s["d7"]["spend"] > 0:
+            paused.append(f"{_campaign_label({'payment': s['payment'], 'title': s['title']})}"
+                          f"：已暂停（7 天内还有 {s['d7']['spend']:,.0f} 卢布历史花费）")
     cpc_orders_7 = [s for s in stats.values() if s["payment"] == "CPC" and s["d7"]["orders"] > 0]
     cpc_per_order = None
     if cpc_orders_7:
@@ -229,14 +256,24 @@ def advise(data: dict) -> dict:
         # 活动开着但几乎不花钱/没曝光 → 先让它跑起来，别按 ACOS 建议加钱
         if s["raw_state"] == "CAMPAIGN_STATE_RUNNING" and w7["spend"] < C["min_spend_to_scale"] \
                 and w7["views"] > 0:
+            bid_zero = bool(s.get("bids")) and all(b <= 0 for b in s["bids"])
+            bid_note = ""
+            if bid_zero:
+                bid_note = ""
+            elif s.get("bids"):
+                bid_note = f"（出价 {min(s['bids']):g}~{max(s['bids']):g} 卢布）"
             actions.append({**base, "level": "high", "type": "跑不动",
                             "why": f"7 日仅花 {w7['spend']:.0f} RUB、曝光 {w7['views']:.0f}、"
                                    f"点击 {w7['clicks']:.0f}，活动在跑但基本没花钱",
-                            "plain": f"活动是开着的，但 7 天只花了 {w7['spend']:,.0f} 卢布、"
-                                     f"曝光 {w7['views']:,.0f} 次、点击 {w7['clicks']:,.0f} 次——没跑起来。",
+                            "plain": (("活动里商品出价是 0，所以完全没有曝光。" if bid_zero else
+                                       f"活动是开着的，但 7 天只花了 {w7['spend']:,.0f} 卢布、"
+                                       f"曝光 {w7['views']:,.0f} 次、点击 {w7['clicks']:,.0f} 次——没跑起来。")
+                                      + bid_note),
                             "do": "检查 SKU 是否还在活动里；出价 +30%；再复制一个活动投「搜索+类目」",
-                            "do_plain": "1) 看活动里积木还在不在；2) 出价 +30%；"
-                                        "3) 复制一个活动投「搜索+类目」。"})
+                            "do_plain": ("把出价设成 3~5 卢布/点击（现在是 0），并为积木复制一个投「搜索+类目」的活动；"
+                                         "3 天后看有没有曝光和点击。" if bid_zero else
+                                         "1) 看活动里积木还在不在；2) 出价 +30%；"
+                                         "3) 复制一个活动投「搜索+类目」。")})
             continue
 
         if a7 is None:
@@ -305,6 +342,7 @@ def advise(data: dict) -> dict:
                   f"已超日预算上限 {C['daily_budget_cap']:,.0f} RUB"
 
     return {"actions": actions, "watch": watch, "anomaly": anomaly,
+            "paused": paused, "ref_day": ref_day,
             "total_d1": total_d1, "total_d1_orders": total_d1_orders,
             "total_d1_rev": total_d1_rev,
             "total_d7": total_d7,
@@ -318,28 +356,55 @@ def advise(data: dict) -> dict:
 def _campaign_label(a: dict) -> str:
     """把活动名翻成看得懂的说法。"""
     pay = str(a.get("payment") or "")
-    if pay.startswith("CPA") or pay.startswith("CPO"):
+    pay = PAY_CN.get(pay, pay)
+    if pay.startswith("CPA") or pay.startswith("CPO") or "按订单" in pay:
         return "按订单广告（12% 佣金）"
     t = a.get("title") or ""
     for kw in ("积木", "磁条", "磁力"):
         if kw in t:
             return f"{kw} · 点击广告"
-    return "点击广告" if pay.startswith("CPC") else (t[:10] or "广告活动")
+    return "点击广告" if (pay.startswith("CPC") or "按点击" in pay) else (t[:10] or "广告活动")
 
 
 def build_message(data: dict, adv: dict) -> tuple[str, str]:
     today = data["today"]
     yday = today - dt.timedelta(days=1)
+    ref_day = adv.get("ref_day") or str(yday)
+    lagging = ref_day != str(yday)
     lines = [f"**📈 广告日报 {today:%m-%d}**", ""]
 
     spend = adv["total_d1"]
     orders = adv.get("total_d1_orders") or 0
     rev = adv.get("total_d1_rev") or 0
     share = (spend / rev * 100) if rev else None
-    summary = f"昨天（{yday:%m-%d}）花了 **{spend:,.0f} 卢布**，带来 {orders:.0f} 单"
+    day_label = f"最新数据日（{ref_day[5:]}）" if lagging else f"昨天（{yday:%m-%d}）"
+    summary = f"{day_label}花了 **{spend:,.0f} 卢布**，带来 {orders:.0f} 单"
     if share is not None:
         summary += f"，广告费占销售额 {share:.0f}%"
     lines.append(summary)
+    if lagging:
+        lines.append(f"（{ref_day[5:]} 之后的日期还没有数据：可能未结算或当天无花费，先看 {ref_day[5:]}）")
+
+    # 后台当前状态
+    stats = data.get("stats") or {}
+    running = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_RUNNING"]
+    inactive = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_INACTIVE"]
+    lines += ["", "**后台状态（刚同步）**"]
+    if running:
+        for s in running:
+            bid_txt = ""
+            if s.get("bids") is not None and s.get("payment") == "CPC":
+                bids = s.get("bids") or []
+                if bids:
+                    bid_txt = "，出价 0（未投放）" if all(b <= 0 for b in bids) else \
+                              f"，出价 {min(bids):g}~{max(bids):g}"
+            lines.append(f"· 运行中：{_campaign_label(s)}（#{s['id']}）{bid_txt}")
+    else:
+        lines.append("· **没有正在投放的广告**")
+    if inactive:
+        lines.append("· 已暂停：" + "、".join(f"{_campaign_label(s)}(#{s['id']})" for s in inactive[:4]))
+    if adv.get("paused"):
+        lines += [f"  - {p}" for p in adv["paused"]]
 
     if adv["anomaly"]:
         lines += ["", f"⚠️ 花费异常：{adv['anomaly']}"]
@@ -351,7 +416,7 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
         lines += ["", f"**今天做这 {len(acts)} 件事：**"]
         icons = ["1️⃣", "2️⃣", "3️⃣"]
         for i, a in enumerate(acts):
-            lines += ["", f"{icons[i]} **{a['type']}「{_campaign_label(a)}」**",
+            lines += ["", f"{icons[i]} **{a['type']}「{_campaign_label(a)}」（#{a['id']}）**",
                       f"　{a.get('plain') or a.get('why', '')}",
                       f"　→ {a.get('do_plain') or a.get('do', '')}"]
 
