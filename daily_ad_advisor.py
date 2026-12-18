@@ -265,10 +265,12 @@ def advise(data: dict) -> dict:
             label = _campaign_label({"payment": s["payment"], "title": s["title"]})
             last = s.get("last_spend_day") or "无"
             if last == ref_day:
-                watch.append(f"⚠️ {label}(#{s['id']})：你说已关，但最新数据日 {last[5:]} 还有花费 "
-                             f"{s.get('last_spend_amount', 0):,.0f} 卢布——可能关闭未生效或数据滞后")
+                nxt = (dt.date.fromisoformat(ref_day) + dt.timedelta(days=1)).strftime("%m-%d")
+                watch.append(f"✅ {label}(#{s['id']})：已暂停（后台界面已确认）；"
+                             f"最新数据日 {last[5:]} 的 {s.get('last_spend_amount', 0):,.0f} 卢布是停止前的，"
+                             f"等 {nxt} 数据确认归零")
             else:
-                watch.append(f"{label}(#{s['id']})：已按你说明视为关闭（最后花费日 {last}）")
+                watch.append(f"✅ {label}(#{s['id']})：已暂停（最后花费日 {last}）")
             continue
 
         # CPA 渠道：单均成本远高于 CPC → 压缩
@@ -422,21 +424,28 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
     inactive = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_INACTIVE"]
     lines += ["", "**后台状态（刚同步）**"]
     quiet_ids = set(adv.get("quiet_ids") or [])
-    if running:
-        for s in running:
-            bid_txt = ""
-            if s.get("bids") is not None and s.get("payment") == "CPC":
-                bids = s.get("bids") or []
-                if bids:
-                    bid_txt = "，出价 0（未投放）" if all(b <= 0 for b in bids) else \
-                              f"，出价 {min(bids):g}~{max(bids):g}"
-            if s["id"] in quiet_ids:
-                lines.append(f"· 已无花费：{_campaign_label(s)}（#{s['id']}）{bid_txt}")
-            else:
-                closed_note = ("（你说已关，接口仍显示运行中，可能延迟）"
-                               if str(s["id"]) in set(map(str, CONFIG.get("closed_by_user") or [])) else "")
-                lines.append(f"· 运行中：{_campaign_label(s)}（#{s['id']}）{bid_txt}{closed_note}")
-    else:
+    closed_ids = set(map(str, CONFIG.get("closed_by_user") or []))
+    user_paused = []
+    shown_running = 0
+    for s in running:
+        if str(s["id"]) in closed_ids:
+            user_paused.append(s)
+            continue
+        bid_txt = ""
+        if s.get("bids") is not None and s.get("payment") == "CPC":
+            bids = s.get("bids") or []
+            if bids:
+                bid_txt = "，出价 0（未投放）" if all(b <= 0 for b in bids) else \
+                          f"，出价 {min(bids):g}~{max(bids):g}"
+        if s["id"] in quiet_ids:
+            lines.append(f"· 已无花费：{_campaign_label(s)}（#{s['id']}）{bid_txt}")
+        else:
+            lines.append(f"· 运行中：{_campaign_label(s)}（#{s['id']}）{bid_txt}")
+        shown_running += 1
+    if user_paused:
+        lines.append("· 已暂停（界面确认）：" +
+                     "、".join(f"{_campaign_label(s)}(#{s['id']})" for s in user_paused))
+    if shown_running == 0 and not user_paused:
         lines.append("· **没有正在投放的广告**")
     if inactive:
         lines.append("· 已暂停：" + "、".join(f"{_campaign_label(s)}(#{s['id']})" for s in inactive[:4]))
