@@ -1,23 +1,23 @@
 {
- "date": "2026-12-19",
+ "date": "2026-12-20",
  "first_run": false,
  "new_dates": [
-  "2026-12-18"
+  "2026-12-19"
  ],
  "new": {
-  "count": 1,
-  "net": 138.44778583937955,
-  "cost": 95.0,
-  "ad": 44.9025855105615,
-  "profit": -1.4547996711819522,
+  "count": 5,
+  "net": 912.3753545764002,
+  "cost": 597.0,
+  "ad": 92.94756681335195,
+  "profit": 222.42778776304834,
   "missing": 0
  },
  "total": {
-  "count": 258,
-  "net": 33481.932585740375,
-  "cost": 24554.4,
+  "count": 259,
+  "net": 33619.3678860565,
+  "cost": 24624.4,
   "ad": 988.9439981543889,
-  "profit": 7938.5885875859885,
+  "profit": 8006.023887902111,
   "missing": 0
  },
  "chargeback": {
@@ -29,8 +29,8 @@
   "missing": 0
  },
  "partial_refund": 1,
- "pending_est_profit": 16230.73,
- "pending": 279,
+ "pending_est_profit": 16169.13,
+ "pending": 278,
  "pending_missing_cost": 4,
  "cost_skus": 101
 }
