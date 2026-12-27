@@ -38,7 +38,7 @@ CONFIG = {
     "min_spend_to_scale": 150.0,   # 7 天花费低于此值 → 先判断为"跑不动"，不按 ACOS 建议加钱
     "min_cpc_spend_benchmark": 150.0,  # CPC 7 天花费低于此值 → 单均成本不可信，用历史参考值
     "cpc_reference_per_order": 41.0,   # CPC 历史单均成本参考（RUB/单）
-    "closed_by_user": ["34716745"],     # 用户已手动关闭的活动 → 不再重复建议"关掉"，仍花钱时改为报警
+    "closed_by_user": {"34716745": "2026-12-18"},  # 你手动关掉的活动 + 关闭日期；关闭后仍有扣费 → 报警
 }
 
 STATE_CN = {
@@ -197,6 +197,7 @@ def analyze(perf: Perf) -> dict:
             "last_spend_amount": (by_camp.get(cid, {}).get(
                 max(d for d, c in by_camp.get(cid, {}).items() if c["spend"] > 0), {}).get("spend", 0.0)
                 if any(c["spend"] > 0 for c in by_camp.get(cid, {}).values()) else 0.0),
+            "daily_spend": {d: c["spend"] for d, c in by_camp.get(cid, {}).items() if c["spend"] > 0},
         }
     latest_day = max(by_day) if by_day else None
     return {"today": today, "stats": stats, "day_total": dict(day_total),
@@ -260,17 +261,24 @@ def advise(data: dict) -> dict:
                 "cpo": round(per_order, 2) if per_order else None,
                 "cpc": round(w7["spend"] / w7["clicks"], 2) if w7["clicks"] else None}
 
-        # 用户说已手动关闭的活动：不再重复建议"关掉"；如果最新数据日仍在花钱则报警
-        if str(s["id"]) in set(map(str, C.get("closed_by_user") or [])):
+        # 用户手动关过的活动：如果关闭后还在扣费 → 报警；没有新扣费 → 只是观察
+        closed_map = {str(k): str(v) for k, v in (C.get("closed_by_user") or {}).items()}
+        if str(s["id"]) in closed_map:
             label = _campaign_label({"payment": s["payment"], "title": s["title"]})
-            last = s.get("last_spend_day") or "无"
-            if last == ref_day:
-                nxt = (dt.date.fromisoformat(ref_day) + dt.timedelta(days=1)).strftime("%m-%d")
-                watch.append(f"✅ {label}(#{s['id']})：已暂停（后台界面已确认）；"
-                             f"最新数据日 {last[5:]} 的 {s.get('last_spend_amount', 0):,.0f} 卢布是停止前的，"
-                             f"等 {nxt} 数据确认归零")
+            since = closed_map[str(s["id"])]
+            after = {d: v for d, v in (s.get("daily_spend") or {}).items() if d > since and v > 0}
+            total_after = sum(after.values())
+            if total_after > 0:
+                days = "、".join(f"{d[5:]} 花 {v:,.0f}" for d, v in sorted(after.items())[-5:])
+                actions.append({**base, "level": "high", "type": "归因尾单",
+                                "why": f"暂停后仍在扣费：{days}，合计 {total_after:,.0f} RUB",
+                                "plain": f"你 {since} 已暂停，但之后又被扣了 {total_after:,.0f} 卢布（{days}）。"
+                                         f"这是归因尾单：暂停前点过/加过购物车的买家，30 天内下单仍收 12%。",
+                                "do": "无需再关（工具已关）。归因窗口到期会自然停止；可找客服核对这两单的触点时间",
+                                "do_plain": "不用再操作，这是尾单会自然停。若想申诉：找 Ozon 客服要这两单的归因触点时间，"
+                                            "确认是暂停后才点击的才可退。"})
             else:
-                watch.append(f"✅ {label}(#{s['id']})：已暂停（最后花费日 {last}）")
+                watch.append(f"✅ {label}(#{s['id']})：{since} 暂停后无新扣费")
             continue
 
         # CPA 渠道：单均成本远高于 CPC → 压缩
@@ -357,7 +365,7 @@ def advise(data: dict) -> dict:
                             "do": "换主图/标题前 2 张，别先加价",
                             "do_plain": "换主图前两张 + 标题前 40 字，先别加价。"})
 
-    type_rank = {"关掉": 0, "暂停": 1, "跑不动": 2, "降出价": 3, "换素材": 4, "加钱": 5, "归档": 6}
+    type_rank = {"归因尾单": 0, "又扣费了": 0, "关掉": 0, "暂停": 1, "跑不动": 2, "降出价": 3, "换素材": 4, "加钱": 5, "归档": 6}
     actions.sort(key=lambda a: ({"high": 0, "mid": 1, "low": 2}[a["level"]],
                                 type_rank.get(a["type"], 9)))
 
@@ -424,7 +432,7 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
     inactive = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_INACTIVE"]
     lines += ["", "**后台状态（刚同步）**"]
     quiet_ids = set(adv.get("quiet_ids") or [])
-    closed_ids = set(map(str, CONFIG.get("closed_by_user") or []))
+    closed_ids = set(map(str, CONFIG.get("closed_by_user") or {}))
     user_paused = []
     shown_running = 0
     for s in running:
@@ -459,7 +467,8 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
     if not acts:
         lines += ["", "**今天不用动。** 各活动都在安全线内。"]
     else:
-        lines += ["", f"**今天做这 {len(acts)} 件事：**"]
+        notice_only = all(a["type"] == "归因尾单" for a in acts)
+        lines += ["", "**需要你知道：**" if notice_only else f"**今天做这 {len(acts)} 件事：**"]
         icons = ["1️⃣", "2️⃣", "3️⃣"]
         for i, a in enumerate(acts):
             lines += ["", f"{icons[i]} **{a['type']}「{_campaign_label(a)}」（#{a['id']}）**",
