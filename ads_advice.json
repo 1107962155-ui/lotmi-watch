@@ -1,11 +1,28 @@
 {
- "generated_at": "2026-12-29T08:13:57+08:00",
+ "generated_at": "2026-12-29T20:22:34+08:00",
  "today": "2026-12-29",
- "total_spend_today": 0.0,
+ "total_spend_today": 14.81,
  "total_spend_7d": 1104.84,
  "acos_7d": 0.12000000000000001,
  "cpc_per_order": null,
  "anomaly": null,
- "actions": [],
+ "actions": [
+  {
+   "id": "52534914",
+   "title": "按点击付费-20261126-积木",
+   "payment": "CPC 按点击",
+   "spend7": 0.0,
+   "acos7": null,
+   "orders7": 0,
+   "cpo": null,
+   "cpc": null,
+   "level": "low",
+   "type": "归档",
+   "why": "近 7 天零曝光零花费",
+   "plain": "近 7 天一次曝光都没有、一分钱没花。",
+   "do": "检查出价/审核状态；确认不投就归档，减少误操作",
+   "do_plain": "不打算投就归档；想投就先提高出价看能不能跑起来。"
+  }
+ ],
  "watch": []
 }
