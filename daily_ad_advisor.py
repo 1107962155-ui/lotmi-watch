@@ -38,7 +38,7 @@ CONFIG = {
     "min_spend_to_scale": 150.0,   # 7 天花费低于此值 → 先判断为"跑不动"，不按 ACOS 建议加钱
     "min_cpc_spend_benchmark": 150.0,  # CPC 7 天花费低于此值 → 单均成本不可信，用历史参考值
     "cpc_reference_per_order": 41.0,   # CPC 历史单均成本参考（RUB/单）
-    "closed_by_user": {"34716745": "2026-12-18"},  # 你手动关掉的活动 + 关闭日期；关闭后仍有扣费 → 报警
+    "closed_by_user": {},  # 2027-01-01 新 SKU 又开了「按订单付费」（searchPromoStatus=true，12%），旧标记失效
 }
 
 STATE_CN = {
@@ -96,6 +96,18 @@ class Perf:
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as exc:
             print(f"  GET {path} -> {exc.code}: {exc.read().decode()[:200]}")
+            return {}
+
+    def post(self, path: str, payload: dict | None = None) -> dict:
+        data = json.dumps(payload or {}).encode()
+        req = urllib.request.Request(HOST + path, data=data, method="POST")
+        req.add_header("Authorization", "Bearer " + self.token)
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                return json.loads(resp.read().decode())
+        except urllib.error.HTTPError as exc:
+            print(f"  POST {path} -> {exc.code}: {exc.read().decode()[:200]}")
             return {}
 
 
@@ -165,15 +177,18 @@ def analyze(perf: Perf) -> dict:
             by_day[d]["orders"] += cell["orders"]
             by_day[d]["revenue"] += cell["revenue"]
 
-    # 运行中的 CPC 活动：查商品出价（出价=0 是"跑不动"的常见原因）
+    # 运行中的 CPC 活动：查商品出价/出价（出价=0 在自动出价策略下是正常的）
     bids: dict[str, list[float]] = {}
+    skus_map: dict[str, list[str]] = {}
     for cid, meta in camp_meta.items():
         if meta.get("PaymentType") == "CPC" and meta.get("state") == "CAMPAIGN_STATE_RUNNING":
             try:
                 resp = perf.get(f"/api/client/campaign/{cid}/v2/products") or {}
-                vals = [num(p.get("bid")) for p in (resp.get("products") or [])]
+                prods = resp.get("products") or []
+                vals = [num(p.get("bid")) for p in prods]
                 if vals:
                     bids[cid] = vals
+                    skus_map[cid] = [str(p.get("sku") or "") for p in prods if p.get("sku")]
             except Exception:  # noqa: BLE001
                 pass
 
@@ -192,6 +207,9 @@ def analyze(perf: Perf) -> dict:
             "drr": num(p.get("drr")) / 100 if p.get("drr") is not None else None,
             "placement": "、".join(meta.get("placement") or []),
             "bids": bids.get(cid, []),
+            "skus": skus_map.get(cid, []),
+            "strategy": meta.get("productAutopilotStrategy", "") or "",
+            "created_at": meta.get("createdAt", "") or "",
             "last_spend_day": (max(d for d, c in by_camp.get(cid, {}).items() if c["spend"] > 0)
                                if any(c["spend"] > 0 for c in by_camp.get(cid, {}).values()) else None),
             "last_spend_amount": (by_camp.get(cid, {}).get(
@@ -200,8 +218,23 @@ def analyze(perf: Perf) -> dict:
             "daily_spend": {d: c["spend"] for d, c in by_camp.get(cid, {}).items() if c["spend"] > 0},
         }
     latest_day = max(by_day) if by_day else None
+
+    # 按订单付费（search promo）当前开了哪些 SKU、多少佣金
+    search_promo = []
+    try:
+        sp = perf.post("/api/client/campaign/search_promo/v2/products", {}) or {}
+        for p in sp.get("products") or []:
+            search_promo.append({"sku": str(p.get("sku") or ""),
+                                 "sourceSku": p.get("sourceSku") or "",
+                                 "bid": num(p.get("bid")),
+                                 "bidPrice": num(p.get("bidPrice")),
+                                 "active": bool(p.get("searchPromoStatus"))})
+    except Exception:  # noqa: BLE001
+        pass
+
     return {"today": today, "stats": stats, "day_total": dict(day_total),
-            "by_day": {k: dict(v) for k, v in by_day.items()}, "latest_day": latest_day}
+            "by_day": {k: dict(v) for k, v in by_day.items()}, "latest_day": latest_day,
+            "search_promo": search_promo}
 
 
 def advise(data: dict) -> dict:
@@ -223,12 +256,22 @@ def advise(data: dict) -> dict:
     recent_cut = str(ref_date - dt.timedelta(days=1))
     running = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_RUNNING"]
 
+    def _is_new_campaign(s: dict) -> bool:
+        c = str(s.get("created_at") or "")[:10]
+        return bool(c) and c >= str(today - dt.timedelta(days=2))
+
+    new_campaigns = [s for s in running if _is_new_campaign(s)]
+    new_ids = [s["id"] for s in new_campaigns]
+    new_note = [f"{_campaign_label({'payment': s['payment'], 'title': s['title']})}(#{s['id']})："
+                f"新活动（{str(s.get('created_at') or '')[:16].replace('T', ' ')} 创建），还没数据"
+                for s in new_campaigns]
+
     def _recently_spending(s: dict) -> bool:
         ls = s.get("last_spend_day")
         return bool(ls) and ls >= recent_cut
 
     active = [s for s in running if _recently_spending(s)]
-    quiet = [s for s in running if not _recently_spending(s)]
+    quiet = [s for s in running if not _recently_spending(s) and s["id"] not in new_ids]
     quiet_ids = [s["id"] for s in quiet]
     quiet_note = [f"{_campaign_label({'payment': s['payment'], 'title': s['title']})}(#{s['id']})："
                   f"最近数据日 {ref_day[5:]} 没有花费（最后花费 {s.get('last_spend_day') or '无'}）"
@@ -259,7 +302,8 @@ def advise(data: dict) -> dict:
         base = {"id": s["id"], "title": s["title"], "payment": PAY_CN.get(s["payment"], s["payment"]),
                 "spend7": round(w7["spend"], 2), "acos7": a7, "orders7": int(w7["orders"]),
                 "cpo": round(per_order, 2) if per_order else None,
-                "cpc": round(w7["spend"] / w7["clicks"], 2) if w7["clicks"] else None}
+                "cpc": round(w7["spend"] / w7["clicks"], 2) if w7["clicks"] else None,
+                "skus": s.get("skus", [])}
 
         # 用户手动关过的活动：如果关闭后还在扣费 → 报警；没有新扣费 → 只是观察
         closed_map = {str(k): str(v) for k, v in (C.get("closed_by_user") or {}).items()}
@@ -294,25 +338,25 @@ def advise(data: dict) -> dict:
             continue
 
         # 活动开着但几乎不花钱/没曝光 → 先让它跑起来，别按 ACOS 建议加钱
+        # 注意：出价=0 在自动出价策略（TOP_MAX_CLICKS 等）下是正常的，不能据此判断"没投放"
+        autopilot = bool(s.get("strategy")) and s.get("strategy") != "NO_AUTO_STRATEGY"
         if s["raw_state"] == "CAMPAIGN_STATE_RUNNING" and w7["spend"] < C["min_spend_to_scale"] \
-                and w7["views"] > 0:
+                and w7["views"] < 200:
             bid_zero = bool(s.get("bids")) and all(b <= 0 for b in s["bids"])
+            no_delivery = w7["views"] < 1
             bid_note = ""
-            if bid_zero:
-                bid_note = ""
-            elif s.get("bids"):
+            if s.get("bids") and not bid_zero:
                 bid_note = f"（出价 {min(s['bids']):g}~{max(s['bids']):g} 卢布）"
             actions.append({**base, "level": "high", "type": "跑不动",
                             "why": f"7 日仅花 {w7['spend']:.0f} RUB、曝光 {w7['views']:.0f}、"
                                    f"点击 {w7['clicks']:.0f}，活动在跑但基本没花钱",
-                            "plain": (("活动里商品出价是 0，所以完全没有曝光。" if bid_zero else
-                                       f"活动是开着的，但 7 天只花了 {w7['spend']:,.0f} 卢布、"
+                            "plain": ((f"活动是开着的，但 7 天只花了 {w7['spend']:,.0f} 卢布、"
                                        f"曝光 {w7['views']:,.0f} 次、点击 {w7['clicks']:,.0f} 次——没跑起来。")
                                       + bid_note),
                             "do": "检查 SKU 是否还在活动里；出价 +30%；再复制一个活动投「搜索+类目」",
-                            "do_plain": ("把出价设成 3~5 卢布/点击（现在是 0），并为积木复制一个投「搜索+类目」的活动；"
-                                         "3 天后看有没有曝光和点击。" if bid_zero else
-                                         "1) 看活动里积木还在不在；2) 出价 +30%；"
+                            "do_plain": ("把出价设成 3~5 卢布/点击（现在没有出价），3 天后看有没有曝光和点击。"
+                                         if (bid_zero and not autopilot) else
+                                         "1) 看活动里商品还在不在；2) 出价 +30%；"
                                          "3) 复制一个活动投「搜索+类目」。")})
             continue
 
@@ -365,7 +409,19 @@ def advise(data: dict) -> dict:
                             "do": "换主图/标题前 2 张，别先加价",
                             "do_plain": "换主图前两张 + 标题前 40 字，先别加价。"})
 
-    type_rank = {"归因尾单": 0, "又扣费了": 0, "关掉": 0, "暂停": 1, "跑不动": 2, "降出价": 3, "换素材": 4, "加钱": 5, "归档": 6}
+    # 「按订单付费」当前是否开着（searchPromoStatus）→ 之前就是因为 12% 太贵才关的
+    sp_active = [p for p in (data.get("search_promo") or []) if p.get("active")]
+    if sp_active:
+        sk_txt = "、".join(f"{p['sku']}（{p['bid']:g}%，约 {p['bidPrice']:,.0f} 卢布/单）" for p in sp_active)
+        actions.append({"id": "34716745", "title": "Оплата за заказ", "payment": "CPA 按订单",
+                        "level": "high", "type": "注意",
+                        "why": "searchPromoStatus=true，按订单付费 12% 已对新 SKU 开启",
+                        "plain": f"「按订单付费」对 {sk_txt} 开着——每出一单按 12% 扣佣。"
+                                 f"这就是之前积木那个 12% 佣金活动（现在换成了这两个新 SKU）。",
+                        "do_plain": "如果是有意用「按点击+按订单」组合就保留、但要盯着单均成本；"
+                                    "不想付就 推广 → Оплата за заказ → 把这两个 SKU 关掉。"})
+
+    type_rank = {"归因尾单": 0, "又扣费了": 0, "关掉": 0, "暂停": 1, "跑不动": 2, "降出价": 3, "换素材": 4, "加钱": 5, "归档": 6, "注意": 7}
     actions.sort(key=lambda a: ({"high": 0, "mid": 1, "low": 2}[a["level"]],
                                 type_rank.get(a["type"], 9)))
 
@@ -384,6 +440,7 @@ def advise(data: dict) -> dict:
     return {"actions": actions, "watch": watch, "anomaly": anomaly,
             "paused": paused, "ref_day": ref_day,
             "quiet_ids": quiet_ids, "quiet_note": quiet_note,
+            "new_ids": new_ids, "new_note": new_note,
             "total_d1": total_d1, "total_d1_orders": total_d1_orders,
             "total_d1_rev": total_d1_rev,
             "total_d7": total_d7,
@@ -404,6 +461,9 @@ def _campaign_label(a: dict) -> str:
     for kw in ("积木", "磁条", "磁力"):
         if kw in t:
             return f"{kw} · 点击广告"
+    if "电机" in t:
+        sk = (a.get("skus") or [])
+        return f"电机马达 {sk[0]} · 点击广告" if sk else "电机马达 · 点击广告"
     return "点击广告" if (pay.startswith("CPC") or "按点击" in pay) else (t[:10] or "广告活动")
 
 
@@ -432,6 +492,7 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
     inactive = [s for s in stats.values() if s["raw_state"] == "CAMPAIGN_STATE_INACTIVE"]
     lines += ["", "**后台状态（刚同步）**"]
     quiet_ids = set(adv.get("quiet_ids") or [])
+    new_ids = set(adv.get("new_ids") or [])
     closed_ids = set(map(str, CONFIG.get("closed_by_user") or {}))
     user_paused = []
     shown_running = 0
@@ -440,12 +501,18 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
             user_paused.append(s)
             continue
         bid_txt = ""
-        if s.get("bids") is not None and s.get("payment") == "CPC":
+        strat = s.get("strategy") or ""
+        autopilot = bool(strat) and strat != "NO_AUTO_STRATEGY"
+        if s.get("payment") == "CPC" and s.get("bids"):
             bids = s.get("bids") or []
             if bids:
-                bid_txt = "，出价 0（未投放）" if all(b <= 0 for b in bids) else \
-                          f"，出价 {min(bids):g}~{max(bids):g}"
-        if s["id"] in quiet_ids:
+                if all(b <= 0 for b in bids):
+                    bid_txt = "，自动出价" if autopilot else "，未设出价"
+                else:
+                    bid_txt = f"，出价 {min(bids):g}~{max(bids):g}"
+        if s["id"] in new_ids:
+            lines.append(f"· 新活动：{_campaign_label(s)}（#{s['id']}）{bid_txt}，刚建暂无数据")
+        elif s["id"] in quiet_ids:
             lines.append(f"· 已无花费：{_campaign_label(s)}（#{s['id']}）{bid_txt}")
         else:
             lines.append(f"· 运行中：{_campaign_label(s)}（#{s['id']}）{bid_txt}")
@@ -460,6 +527,11 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
     if adv.get("paused"):
         lines += [f"  - {p}" for p in adv["paused"]]
 
+    sp_active = [p for p in (data.get("search_promo") or []) if p.get("active")]
+    if sp_active:
+        parts = "、".join(f"{p['sku']}（{p['bid']:g}%，约 {p['bidPrice']:,.0f} 卢布/单）" for p in sp_active)
+        lines.append(f"· ⚠️ 「按订单付费」又开了：{parts} —— 每出一单按 12% 扣佣")
+
     if adv["anomaly"]:
         lines += ["", f"⚠️ 花费异常：{adv['anomaly']}"]
 
@@ -467,7 +539,7 @@ def build_message(data: dict, adv: dict) -> tuple[str, str]:
     if not acts:
         lines += ["", "**今天不用动。** 各活动都在安全线内。"]
     else:
-        notice_only = all(a["type"] == "归因尾单" for a in acts)
+        notice_only = all(a["type"] in ("归因尾单", "注意") for a in acts)
         lines += ["", "**需要你知道：**" if notice_only else f"**今天做这 {len(acts)} 件事：**"]
         icons = ["1️⃣", "2️⃣", "3️⃣"]
         for i, a in enumerate(acts):
